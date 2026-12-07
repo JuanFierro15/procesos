@@ -1,0 +1,272 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  armarArbol,
+  edadNavegadorMs,
+  elegirHuerfanos,
+  esNavegadorHeadless,
+  intervaloPollMs,
+  mismoInicio,
+  parsearPs,
+  propiosDe,
+} from '../lib/procesos.mjs';
+
+function proceso(pid, ppid, inicioMs, nombre = 'node.exe', comando = `comando ${pid}`) {
+  return { pid, ppid, nombre, comando, inicioMs };
+}
+
+test('mismoInicio acepta 2 s de diferencia y rechaza mas', () => {
+  assert.equal(mismoInicio(1000, 3000), true);
+  assert.equal(mismoInicio(3000, 1000), true);
+  assert.equal(mismoInicio(1000, 3001), false);
+  assert.equal(mismoInicio(Number.NaN, 1000), false);
+  assert.equal(mismoInicio(1000, Number.NaN), false);
+});
+
+test('intervaloPollMs usa 2000 con valores no numericos, 0 o negativos', () => {
+  assert.equal(intervaloPollMs(undefined), 2000);
+  assert.equal(intervaloPollMs('abc'), 2000);
+  assert.equal(intervaloPollMs('0'), 2000);
+  assert.equal(intervaloPollMs('-5'), 2000);
+  assert.equal(intervaloPollMs('250'), 250);
+  assert.equal(intervaloPollMs(300), 300);
+});
+
+test('edadNavegadorMs convierte minutos y usa 10 por defecto', () => {
+  assert.equal(edadNavegadorMs(undefined), 600000);
+  assert.equal(edadNavegadorMs('abc'), 600000);
+  assert.equal(edadNavegadorMs('5'), 300000);
+  assert.equal(edadNavegadorMs('0'), 0);
+  assert.equal(edadNavegadorMs('1000000'), 60000000000);
+});
+
+test('armarArbol arma la cadena completa aunque el intermedio ya este muerto', () => {
+  const raiz = { pid: 10, inicioMs: 1000 };
+  const observados = [
+    proceso(10, 1, 1000),
+    proceso(20, 10, 2000),
+    proceso(30, 20, 3000),
+    proceso(40, 99, 4000),
+  ];
+  const descendientes = armarArbol({ raiz, procesos: observados });
+  assert.deepEqual(
+    descendientes.map((item) => item.pid),
+    [20, 30],
+  );
+});
+
+test('armarArbol usa la instancia de padre anterior al hijo cuando el PID se reutilizo', () => {
+  const raiz = { pid: 10, inicioMs: 1000 };
+  const observados = [
+    proceso(10, 1, 1000),
+    proceso(20, 10, 2000),
+    proceso(30, 20, 3000),
+    // El PID 20 se reutilizo despues: no puede ser el padre del hijo 30.
+    proceso(20, 10, 9000),
+  ];
+  const descendientes = armarArbol({ raiz, procesos: observados });
+  assert.deepEqual(
+    descendientes.map((item) => item.pid),
+    [20, 20, 30],
+  );
+});
+
+test('armarArbol corta la cadena cuando el unico padre nacio despues del hijo', () => {
+  const raiz = { pid: 10, inicioMs: 1000 };
+  const observados = [
+    proceso(10, 1, 1000),
+    // El PID 20 se reutilizo despues del hijo 30: no puede ser su padre.
+    proceso(20, 10, 9000),
+    proceso(30, 20, 3000),
+  ];
+  const descendientes = armarArbol({ raiz, procesos: observados });
+  assert.deepEqual(
+    descendientes.map((item) => item.pid),
+    [20],
+  );
+});
+
+test('armarArbol no incluye procesos que no descienden de la raiz', () => {
+  const raiz = { pid: 10, inicioMs: 1000 };
+  const observados = [proceso(10, 1, 1000), proceso(50, 2, 1500), proceso(60, 50, 1600)];
+  assert.deepEqual(armarArbol({ raiz, procesos: observados }), []);
+});
+
+test('armarArbol devuelve nada si la raiz no esta en lo observado', () => {
+  const raiz = { pid: 10, inicioMs: 1000 };
+  const observados = [proceso(20, 10, 2000)];
+  assert.deepEqual(armarArbol({ raiz, procesos: observados }), []);
+});
+
+test('elegirHuerfanos toma los descendientes vivos de un registro abandonado', () => {
+  const registro = {
+    pid: 100,
+    inicioMs: 1000,
+    comando: 'node trabajo.mjs',
+    etiqueta: 'mi etiqueta',
+    descendientes: [{ pid: 200, ppid: 100, nombre: 'node.exe', comando: 'node nieto.mjs', inicioMs: 5000 }],
+  };
+  const procesos = [proceso(200, 100, 5000)];
+  const resultado = elegirHuerfanos({ registros: [registro], procesos, ahoraMs: 10000, edadNavegadorMs: 600000 });
+  assert.equal(resultado.length, 1);
+  assert.equal(resultado[0].pid, 200);
+  assert.equal(resultado[0].origen, 'mi etiqueta');
+});
+
+test('elegirHuerfanos usa el comando del registro cuando no hay etiqueta', () => {
+  const registro = {
+    pid: 100,
+    inicioMs: 1000,
+    comando: 'node trabajo.mjs',
+    etiqueta: '',
+    descendientes: [{ pid: 200, ppid: 100, nombre: 'node.exe', comando: 'node nieto.mjs', inicioMs: 5000 }],
+  };
+  const resultado = elegirHuerfanos({ registros: [registro], procesos: [proceso(200, 100, 5000)] });
+  assert.equal(resultado[0].origen, 'node trabajo.mjs');
+});
+
+test('elegirHuerfanos ignora registros cuyo con-limite sigue vivo', () => {
+  const registro = {
+    pid: 100,
+    inicioMs: 1000,
+    comando: 'con-limite',
+    descendientes: [{ pid: 200, ppid: 100, nombre: 'node.exe', comando: 'x', inicioMs: 5000 }],
+  };
+  const procesos = [proceso(100, 1, 1000), proceso(200, 100, 5000)];
+  assert.deepEqual(elegirHuerfanos({ registros: [registro], procesos }), []);
+});
+
+test('elegirHuerfanos exige el mismo PID e inicio (2 s de tolerancia)', () => {
+  const registro = {
+    pid: 100,
+    inicioMs: 1000,
+    comando: 'con-limite',
+    descendientes: [{ pid: 200, ppid: 100, nombre: 'node.exe', comando: 'x', inicioMs: 5000 }],
+  };
+  const conOtraHora = elegirHuerfanos({
+    registros: [registro],
+    procesos: [proceso(200, 100, 7001)],
+  });
+  assert.deepEqual(conOtraHora, []);
+  const enElLimite = elegirHuerfanos({
+    registros: [registro],
+    procesos: [proceso(200, 100, 7000)],
+  });
+  assert.deepEqual(enElLimite.map((item) => item.pid), [200]);
+});
+
+test('elegirHuerfanos no devuelve procesos que no estan en ningun registro', () => {
+  const registro = {
+    pid: 100,
+    inicioMs: 1000,
+    comando: 'con-limite',
+    descendientes: [{ pid: 200, ppid: 100, nombre: 'node.exe', comando: 'x', inicioMs: 5000 }],
+  };
+  const procesos = [proceso(300, 1, 5000, 'node.exe', 'otro')];
+  assert.deepEqual(elegirHuerfanos({ registros: [registro], procesos }), []);
+});
+
+test('elegirHuerfanos nunca devuelve los procesos propios ni sus ancestros', () => {
+  const registro = {
+    pid: 100,
+    inicioMs: 1000,
+    comando: 'con-limite',
+    descendientes: [{ pid: 200, ppid: 100, nombre: 'node.exe', comando: 'x', inicioMs: 5000 }],
+  };
+  const procesos = [proceso(200, 100, 5000)];
+  const resultado = elegirHuerfanos({ registros: [registro], procesos, propios: [200, 999] });
+  assert.deepEqual(resultado, []);
+});
+
+function navegador({ pid = 500, ppid = 1, nombre = 'chrome.exe', comando = 'chrome --headless', inicioMs = 0 } = {}) {
+  return { pid, ppid, nombre, comando, inicioMs };
+}
+
+test('elegirHuerfanos reconoce los cuatro navegadores headless y sus rutas', () => {
+  const ahora = 1000000;
+  const inicio = ahora - 600001;
+  const nombres = [
+    'chrome',
+    'chrome.exe',
+    'msedge.exe',
+    'chromium',
+    'headless_shell.exe',
+    'C:\\Program Files\\Google\\Chrome\\chrome.exe',
+  ];
+  const procesos = nombres.map((nombre, indice) =>
+    navegador({ pid: 500 + indice, nombre, comando: '"chrome" --headless=new --remote-debugging-port=0', inicioMs: inicio }),
+  );
+  const resultado = elegirHuerfanos({ procesos, ahoraMs: ahora, edadNavegadorMs: 600000 });
+  assert.equal(resultado.length, nombres.length);
+  for (const item of resultado) assert.equal(item.origen, 'navegador headless');
+});
+
+test('elegirHuerfanos respeta el limite exacto de edadNavegadorMs', () => {
+  const edad = 600000;
+  const ahora = 1000000;
+  const justoEnElLimite = elegirHuerfanos({
+    procesos: [navegador({ inicioMs: ahora - edad })],
+    ahoraMs: ahora,
+    edadNavegadorMs: edad,
+  });
+  assert.deepEqual(justoEnElLimite, []);
+  const unMilisegundoMas = elegirHuerfanos({
+    procesos: [navegador({ inicioMs: ahora - edad - 1 })],
+    ahoraMs: ahora,
+    edadNavegadorMs: edad,
+  });
+  assert.deepEqual(unMilisegundoMas.map((item) => item.pid), [500]);
+});
+
+test('elegirHuerfanos no marca navegadores cuyo padre sigue vivo', () => {
+  const ahora = 1000000;
+  const procesos = [
+    navegador({ inicioMs: ahora - 700000 }),
+    proceso(1, 0, ahora - 900000, 'explorer.exe', 'explorer'),
+  ];
+  assert.deepEqual(elegirHuerfanos({ procesos, ahoraMs: ahora, edadNavegadorMs: 600000 }), []);
+});
+
+test('elegirHuerfanos marca navegadores cuyo padre nacio despues', () => {
+  const ahora = 1000000;
+  const procesos = [
+    navegador({ inicioMs: ahora - 700000 }),
+    proceso(1, 0, ahora - 100000, 'otro.exe', 'otro'),
+  ];
+  const resultado = elegirHuerfanos({ procesos, ahoraMs: ahora, edadNavegadorMs: 600000 });
+  assert.deepEqual(resultado.map((item) => item.pid), [500]);
+});
+
+test('elegirHuerfanos descarta navegadores con --type= o sin --headless', () => {
+  const ahora = 1000000;
+  const inicio = ahora - 700000;
+  const procesos = [
+    navegador({ pid: 500, inicioMs: inicio, comando: 'chrome --headless --type=renderer' }),
+    navegador({ pid: 501, inicioMs: inicio, comando: 'chrome --remote-debugging-port=0' }),
+    navegador({ pid: 502, inicioMs: inicio, nombre: 'otro.exe', comando: 'otro.exe --headless' }),
+  ];
+  assert.deepEqual(elegirHuerfanos({ procesos, ahoraMs: ahora, edadNavegadorMs: 600000 }), []);
+});
+
+test('esNavegadorHeadless acepta --headless=new y nombres con .exe', () => {
+  assert.equal(esNavegadorHeadless(navegador({ comando: 'msedge.exe --headless=new' })), true);
+  assert.equal(esNavegadorHeadless(navegador({ comando: 'msedge.exe --headless' })), true);
+  assert.equal(esNavegadorHeadless(navegador({ nombre: 'firefox.exe', comando: 'firefox --headless' })), false);
+  assert.equal(esNavegadorHeadless(navegador({ comando: 'msedge.exe --headless --type=gpu-process' })), false);
+});
+
+test('propiosDe sube por la cadena de padres', () => {
+  const procesos = [proceso(300, 200, 1000), proceso(200, 100, 500), proceso(100, 0, 100)];
+  const propios = propiosDe(300, procesos);
+  assert.deepEqual([...propios].sort((a, b) => a - b), [100, 200, 300]);
+});
+
+test('parsearPs entiende el formato de ps con lstart', () => {
+  const texto = '  123   45 Mon Dec  7 10:20:00 2026 /usr/bin/node script.mjs\n';
+  const [procesoParseado] = parsearPs(texto);
+  assert.equal(procesoParseado.pid, 123);
+  assert.equal(procesoParseado.ppid, 45);
+  assert.equal(procesoParseado.nombre, 'node');
+  assert.equal(procesoParseado.comando, '/usr/bin/node script.mjs');
+  assert.equal(procesoParseado.inicioMs, Date.parse('Mon Dec  7 10:20:00 2026'));
+});

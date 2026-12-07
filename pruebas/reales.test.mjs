@@ -1,0 +1,480 @@
+import test, { after } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { promises as fsp } from 'node:fs';
+import path from 'node:path';
+import {
+  CON_LIMITE,
+  HUERFANOS,
+  RAIZ,
+  buscarProceso,
+  borrarEstado,
+  crearEstado,
+  durmiente,
+  ejecutarArchivo,
+  entorno,
+  escribirRegistroFalso,
+  escribirScript,
+  esperar,
+  estaVivo,
+  limpiarVigilados,
+  matarSolo,
+  procesos,
+  registrosDe,
+  vigilar,
+  vigilarProceso,
+} from './ayudas.mjs';
+
+const NIETO = 'setInterval(() => {}, 1000);\n';
+
+const INTERMEDIARIO = `
+import { spawn } from 'node:child_process';
+const nieto = spawn(process.execPath, [process.argv[2]], { stdio: 'ignore', detached: true, windowsHide: true });
+nieto.unref();
+process.stdout.write(String(nieto.pid) + '\\n');
+setTimeout(() => process.exit(0), 2000);
+`;
+
+const LANZA = `
+import { spawn } from 'node:child_process';
+const hijo = spawn(process.execPath, [process.argv[2], process.argv[3]], { stdio: 'inherit', windowsHide: true });
+hijo.on('exit', (codigo) => process.exit(codigo ?? 0));
+`;
+
+const LANZA_DURMIENTE = `
+import { spawn } from 'node:child_process';
+const nieto = spawn(process.execPath, [process.argv[2]], { stdio: 'ignore', detached: true, windowsHide: true });
+nieto.unref();
+process.stdout.write(String(nieto.pid) + '\\n');
+setInterval(() => {}, 1000);
+`;
+
+const LANZA_HIJO = `
+import { spawn } from 'node:child_process';
+const nieto = spawn(process.execPath, [process.argv[2]], { stdio: 'ignore', detached: true, windowsHide: true });
+nieto.unref();
+process.stdout.write(process.pid + ' ' + nieto.pid + '\\n');
+setInterval(() => {}, 1000);
+`;
+
+const DUERME = `
+import { spawn } from 'node:child_process';
+spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], { stdio: 'ignore', windowsHide: true });
+setInterval(() => {}, 1000);
+`;
+
+after(async () => {
+  await limpiarVigilados();
+});
+
+async function conEstado(prueba) {
+  const estado = await crearEstado();
+  try {
+    await prueba(estado);
+  } finally {
+    await limpiarVigilados();
+    await borrarEstado(estado);
+  }
+}
+
+function lanzar(archivo, argumentos, env) {
+  const hijo = spawn(process.execPath, [archivo, ...argumentos], {
+    cwd: RAIZ,
+    env,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    windowsHide: true,
+  });
+  const salida = { texto: '', errores: '' };
+  hijo.stdout.setEncoding('utf8');
+  hijo.stderr.setEncoding('utf8');
+  hijo.stdout.on('data', (trozo) => {
+    salida.texto += trozo;
+  });
+  hijo.stderr.on('data', (trozo) => {
+    salida.errores += trozo;
+  });
+  const cerrado = new Promise((resolver) => {
+    hijo.on('close', (codigo) => resolver(codigo === null ? -1 : codigo));
+  });
+  return { hijo, salida, cerrado };
+}
+
+test(
+  'C11a: al terminar el comando cierra al nieto lanzado por un intermediario y borra el registro',
+  { timeout: 90000 },
+  async () => {
+    await conEstado(async (estado) => {
+      const nieto = await escribirScript(estado, 'nieto.mjs', NIETO);
+      const intermediario = await escribirScript(estado, 'intermediario.mjs', INTERMEDIARIO);
+      const lanza = await escribirScript(estado, 'lanza.mjs', LANZA);
+      const resultado = await ejecutarArchivo(
+        CON_LIMITE,
+        ['--', process.execPath, lanza, intermediario, nieto],
+        { env: entorno(estado) },
+      );
+      assert.equal(resultado.codigo, 0, resultado.errores);
+      const pidNieto = Number(resultado.salida.trim().split(/\r?\n/)[0]);
+      assert.ok(Number.isInteger(pidNieto) && pidNieto > 0, `PID del nieto: ${resultado.salida}`);
+      vigilar(pidNieto);
+      await esperar(async () => !(await estaVivo(pidNieto)), {
+        descripcion: 'que el nieto deje de existir',
+      });
+      assert.equal((await registrosDe(estado)).length, 0);
+    });
+  },
+);
+
+test(
+  'C11b: con --minutos corto cierra el comando y el nieto, sale 124 y deja la linea en el log',
+  { timeout: 90000 },
+  async () => {
+    await conEstado(async (estado) => {
+      const nieto = await escribirScript(estado, 'nieto.mjs', NIETO);
+      const lanza = await escribirScript(estado, 'lanza-durmiente.mjs', LANZA_DURMIENTE);
+      const log = path.join(estado, 'log.txt');
+      const resultado = await ejecutarArchivo(
+        CON_LIMITE,
+        ['--minutos', '0.05', '--log', log, '--', process.execPath, lanza, nieto],
+        { env: entorno(estado) },
+      );
+      assert.equal(resultado.codigo, 124, resultado.errores);
+      const contenido = await fsp.readFile(log, 'utf8');
+      assert.ok(contenido.includes('[con-limite] tiempo agotado tras 0.05 min'), contenido);
+      const lineas = contenido.trimEnd().split(/\r?\n/);
+      assert.match(lineas[lineas.length - 1], /^\[con-limite\] fin codigo=124 segundos=\d+ cerrados=\d+$/);
+      const pidNieto = Number(lineas[0].trim());
+      assert.ok(Number.isInteger(pidNieto) && pidNieto > 0, contenido);
+      vigilar(pidNieto);
+      await esperar(async () => !(await estaVivo(pidNieto)), {
+        descripcion: 'que el nieto del tiempo agotado deje de existir',
+      });
+      const vivos = (await procesos()).filter((proceso) =>
+        proceso.comando.includes(estado) && proceso.comando.includes('lanza-durmiente.mjs'),
+      );
+      assert.deepEqual(vivos, []);
+      assert.equal((await registrosDe(estado)).length, 0);
+    });
+  },
+);
+
+test(
+  'C11c: si matan solo a con-limite, huerfanos lista y --cerrar cierra al nieto',
+  { timeout: 120000 },
+  async () => {
+    await conEstado(async (estado) => {
+      const nieto = await escribirScript(estado, 'nieto.mjs', NIETO);
+      const lanza = await escribirScript(estado, 'lanza-hijo.mjs', LANZA_HIJO);
+      const { hijo, salida, cerrado } = lanzar(
+        CON_LIMITE,
+        ['--', process.execPath, lanza, nieto],
+        entorno(estado),
+      );
+      let pidComando = null;
+      let pidNieto = null;
+      try {
+        await esperar(
+          () => {
+            const coincidencia = /^(\d+) (\d+)$/m.exec(salida.texto);
+            if (!coincidencia) return false;
+            pidComando = Number(coincidencia[1]);
+            pidNieto = Number(coincidencia[2]);
+            return true;
+          },
+          { descripcion: 'que el comando imprima los PID' },
+        );
+        vigilar(pidComando);
+        vigilar(pidNieto);
+        await esperar(
+          async () => {
+            const registros = await registrosDe(estado);
+            return registros.some((registro) =>
+              registro.datos &&
+              Array.isArray(registro.datos.descendientes) &&
+              registro.datos.descendientes.some((descendiente) => descendiente.pid === pidNieto),
+            );
+          },
+          { descripcion: 'que el registro incluya al nieto' },
+        );
+
+        assert.equal(await matarSolo(hijo.pid), true);
+        await cerrado;
+        await esperar(async () => !(await estaVivo(hijo.pid)), {
+          descripcion: 'que con-limite deje de existir',
+        });
+
+        const listado = await ejecutarArchivo(HUERFANOS, [], { env: entorno(estado) });
+        assert.equal(listado.codigo, 0, listado.errores);
+        assert.match(listado.salida, new RegExp(`^${pidNieto} \\S+ \\d+ min `, 'm'));
+        assert.match(listado.salida, /^1 procesos huerfanos$/m);
+        assert.equal(await estaVivo(pidNieto), true);
+        assert.ok((await registrosDe(estado)).length > 0);
+
+        const resumen = await ejecutarArchivo(HUERFANOS, ['--resumen'], { env: entorno(estado) });
+        assert.equal(resumen.codigo, 0);
+        const lineasResumen = resumen.salida.trimEnd().split(/\r?\n/);
+        assert.equal(lineasResumen.length, 1);
+        assert.match(
+          lineasResumen[0],
+          /^Procesos huerfanos de corridas anteriores: 1 \(.*\)\. Cierralos con: node ".*huerfanos\.mjs" --cerrar$/,
+        );
+
+        const cerrando = await ejecutarArchivo(HUERFANOS, ['--cerrar'], { env: entorno(estado) });
+        assert.equal(cerrando.codigo, 0, cerrando.errores);
+        assert.equal(cerrando.salida.trim(), 'cerrados: 1');
+        await esperar(async () => !(await estaVivo(pidNieto)), {
+          descripcion: 'que --cerrar cierre al nieto',
+        });
+        assert.equal((await registrosDe(estado)).length, 0);
+      } finally {
+        await matarSolo(hijo.pid);
+      }
+    });
+  },
+);
+
+test(
+  'C11d: un proceso lanzado fuera de con-limite sigue vivo despues de --cerrar',
+  { timeout: 60000 },
+  async () => {
+    await conEstado(async (estado) => {
+      const externo = durmiente();
+      vigilar(externo.pid);
+      await vigilarProceso(externo.pid);
+      const resultado = await ejecutarArchivo(HUERFANOS, ['--cerrar'], { env: entorno(estado) });
+      assert.equal(resultado.codigo, 0, resultado.errores);
+      assert.equal(resultado.salida.trim(), 'cerrados: 0');
+      assert.equal(await estaVivo(externo.pid), true);
+    });
+  },
+);
+
+test(
+  'C11e: un registro abandonado con el PID de un vivo y otra hora de inicio no lo toca',
+  { timeout: 60000 },
+  async () => {
+    await conEstado(async (estado) => {
+      const externo = durmiente();
+      vigilar(externo.pid);
+      const procesoExterno = await vigilarProceso(externo.pid);
+      assert.ok(procesoExterno);
+      await escribirRegistroFalso(estado, {
+        pid: 2147483000,
+        inicioMs: 1,
+        comando: 'con-limite viejo',
+        carpeta: RAIZ,
+        etiqueta: 'vieja',
+        descendientes: [
+          {
+            pid: externo.pid,
+            ppid: 1,
+            nombre: procesoExterno.nombre,
+            comando: procesoExterno.comando,
+            inicioMs: procesoExterno.inicioMs + 60000,
+          },
+        ],
+      });
+      const resultado = await ejecutarArchivo(HUERFANOS, ['--cerrar'], { env: entorno(estado) });
+      assert.equal(resultado.codigo, 0, resultado.errores);
+      assert.equal(resultado.salida.trim(), 'cerrados: 0');
+      assert.equal(await estaVivo(externo.pid, procesoExterno.inicioMs), true);
+      assert.equal((await registrosDe(estado)).length, 0);
+    });
+  },
+);
+
+test(
+  'C11f: --cerrar nunca toca el registro de un con-limite vivo',
+  { timeout: 60000 },
+  async () => {
+    await conEstado(async (estado) => {
+      const falsoConLimite = durmiente();
+      const descendiente = durmiente();
+      vigilar(falsoConLimite.pid);
+      vigilar(descendiente.pid);
+      const procesoConLimite = await vigilarProceso(falsoConLimite.pid);
+      const procesoDescendiente = await vigilarProceso(descendiente.pid);
+      assert.ok(procesoConLimite);
+      assert.ok(procesoDescendiente);
+      const archivo = await escribirRegistroFalso(estado, {
+        pid: falsoConLimite.pid,
+        inicioMs: procesoConLimite.inicioMs,
+        comando: 'con-limite vivo',
+        carpeta: RAIZ,
+        etiqueta: 'viva',
+        descendientes: [
+          {
+            pid: descendiente.pid,
+            ppid: falsoConLimite.pid,
+            nombre: procesoDescendiente.nombre,
+            comando: procesoDescendiente.comando,
+            inicioMs: procesoDescendiente.inicioMs,
+          },
+        ],
+      });
+      const resultado = await ejecutarArchivo(HUERFANOS, ['--cerrar'], { env: entorno(estado) });
+      assert.equal(resultado.codigo, 0, resultado.errores);
+      assert.equal(resultado.salida.trim(), 'cerrados: 0');
+      assert.equal(await estaVivo(falsoConLimite.pid, procesoConLimite.inicioMs), true);
+      assert.equal(await estaVivo(descendiente.pid, procesoDescendiente.inicioMs), true);
+      const contenido = await fsp.readFile(archivo, 'utf8');
+      assert.ok(contenido.includes('con-limite vivo'));
+      assert.equal((await registrosDe(estado)).length, 1);
+    });
+  },
+);
+
+test('C11g: --resumen sin huerfanos no imprime nada y sale con 0', { timeout: 60000 }, async () => {
+  await conEstado(async (estado) => {
+    const resultado = await ejecutarArchivo(HUERFANOS, ['--resumen'], { env: entorno(estado) });
+    assert.equal(resultado.codigo, 0);
+    assert.equal(resultado.salida, '');
+  });
+});
+
+test(
+  'C5: con una senal cierra el comando y su nieto, borra el registro y sale con 130',
+  { skip: process.platform === 'win32', timeout: 90000 },
+  async () => {
+    await conEstado(async (estado) => {
+      const nieto = await escribirScript(estado, 'nieto.mjs', NIETO);
+      const lanza = await escribirScript(estado, 'lanza-hijo.mjs', LANZA_HIJO);
+      const { hijo, salida, cerrado } = lanzar(
+        CON_LIMITE,
+        ['--', process.execPath, lanza, nieto],
+        entorno(estado),
+      );
+      let pidNieto = null;
+      try {
+        await esperar(
+          () => {
+            const coincidencia = /^(\d+) (\d+)$/m.exec(salida.texto);
+            if (!coincidencia) return false;
+            pidNieto = Number(coincidencia[2]);
+            return true;
+          },
+          { descripcion: 'que el comando imprima los PID' },
+        );
+        vigilar(pidNieto);
+        await esperar(async () => (await registrosDe(estado)).length === 1, {
+          descripcion: 'que exista el registro antes de la senal',
+        });
+        hijo.kill('SIGTERM');
+        assert.equal(await cerrado, 130);
+        await esperar(async () => !(await estaVivo(pidNieto)), {
+          descripcion: 'que la senal cierre al nieto',
+        });
+        assert.equal((await registrosDe(estado)).length, 0);
+      } finally {
+        await matarSolo(hijo.pid);
+      }
+    });
+  },
+);
+
+test('C2: mientras corre mantiene el registro con el arbol observado y lo borra al terminar', { timeout: 120000 }, async () => {
+  await conEstado(async (estado) => {
+    const script = await escribirScript(estado, 'duerme.mjs', DUERME);
+    const { hijo, salida, cerrado } = lanzar(
+      CON_LIMITE,
+      ['--minutos', '0.12', '--etiqueta', 'prueba-registro', '--', process.execPath, script],
+      entorno(estado),
+    );
+    let descendiente = null;
+    try {
+      const procesoConLimite = await vigilarProceso(hijo.pid);
+      assert.ok(procesoConLimite);
+      await esperar(async () => (await registrosDe(estado)).length === 1, {
+        descripcion: 'que exista el registro durante la corrida',
+      });
+      await esperar(
+        async () => {
+          const registros = await registrosDe(estado);
+          const registro = registros[0];
+          if (!registro || !registro.datos) return false;
+          if (!Array.isArray(registro.datos.descendientes)) return false;
+          descendiente = registro.datos.descendientes.find((item) => /setInterval/.test(item.comando || ''));
+          return Boolean(descendiente);
+        },
+        { descripcion: 'que el registro incluya al nieto del comando' },
+      );
+
+      const registros = await registrosDe(estado);
+      assert.equal(registros.length, 1);
+      const datos = registros[0].datos;
+      assert.equal(registros[0].nombre, `${hijo.pid}-${procesoConLimite.inicioMs}.json`);
+      assert.equal(datos.pid, hijo.pid);
+      assert.ok(Math.abs(datos.inicioMs - procesoConLimite.inicioMs) <= 2000);
+      assert.ok(datos.comando.includes('duerme.mjs'));
+      assert.equal(datos.carpeta, RAIZ);
+      assert.equal(datos.etiqueta, 'prueba-registro');
+      assert.ok(Number.isInteger(descendiente.pid) && descendiente.pid > 0);
+      assert.ok(Number.isInteger(descendiente.ppid) && descendiente.ppid > 0);
+      assert.ok(typeof descendiente.nombre === 'string' && descendiente.nombre.length > 0);
+      assert.ok(descendiente.comando.includes('setInterval'));
+      assert.ok(Number.isFinite(descendiente.inicioMs));
+      vigilar(descendiente.pid, descendiente.inicioMs);
+
+      assert.equal(await cerrado, 124);
+      assert.equal((await registrosDe(estado)).length, 0);
+      await esperar(async () => !(await estaVivo(descendiente.pid, descendiente.inicioMs)), {
+        descripcion: 'que el descendiente de la corrida con limite deje de existir',
+      });
+    } finally {
+      await matarSolo(hijo.pid);
+    }
+  });
+});
+
+test('C10: un registro invalido se informa, no se borra y no corta el resto', { timeout: 60000 }, async () => {
+  await conEstado(async (estado) => {
+    const archivo = path.join(estado, '123-456.json');
+    await fsp.writeFile(archivo, '{ esto no es json', 'utf8');
+    const listado = await ejecutarArchivo(HUERFANOS, [], { env: entorno(estado) });
+    assert.equal(listado.codigo, 0);
+    assert.match(listado.errores, /registro invalido: /);
+    assert.match(listado.salida, /^0 procesos huerfanos$/m);
+
+    const resumen = await ejecutarArchivo(HUERFANOS, ['--resumen'], { env: entorno(estado) });
+    assert.equal(resumen.codigo, 0);
+    assert.equal(resumen.salida, '');
+
+    const cerrando = await ejecutarArchivo(HUERFANOS, ['--cerrar'], { env: entorno(estado) });
+    assert.equal(cerrando.codigo, 0);
+    assert.equal(cerrando.salida.trim(), 'cerrados: 0');
+    assert.ok((await fsp.readFile(archivo, 'utf8')).includes('esto no es json'));
+  });
+});
+
+test('C7: el listado tiene el formato pedido y no cierra nada', { timeout: 60000 }, async () => {
+  await conEstado(async (estado) => {
+    const externo = durmiente();
+    vigilar(externo.pid);
+    const procesoExterno = await vigilarProceso(externo.pid);
+    assert.ok(procesoExterno);
+    await escribirRegistroFalso(estado, {
+      pid: 2147483001,
+      inicioMs: 1,
+      comando: 'node trabajo-viejo.mjs',
+      carpeta: RAIZ,
+      descendientes: [
+        {
+          pid: externo.pid,
+          ppid: 1,
+          nombre: procesoExterno.nombre,
+          comando: procesoExterno.comando,
+          inicioMs: procesoExterno.inicioMs,
+        },
+      ],
+    });
+    const listado = await ejecutarArchivo(HUERFANOS, [], { env: entorno(estado) });
+    assert.equal(listado.codigo, 0);
+    const lineas = listado.salida.trimEnd().split(/\r?\n/);
+    assert.equal(lineas.length, 2);
+    assert.match(
+      lineas[0],
+      new RegExp(`^${externo.pid} \\S+ \\d+ min node trabajo-viejo\\.mjs .*$`),
+    );
+    assert.equal(lineas[1], '1 procesos huerfanos');
+    assert.equal(await estaVivo(externo.pid, procesoExterno.inicioMs), true);
+  });
+});

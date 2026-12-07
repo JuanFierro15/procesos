@@ -1,0 +1,10 @@
+{
+  "name": "procesos",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Lanza comandos con limite y limpia los procesos que quedan vivos",
+  "type": "module",
+  "scripts": {
+    "test": "node --test \"pruebas/**/*.test.mjs\""
+  }
+}
