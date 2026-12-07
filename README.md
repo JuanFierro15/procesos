@@ -34,6 +34,10 @@ node con-limite.mjs [--minutos <n>] [--log <archivo>] [--etiqueta <texto>] -- <c
 
 - Con un solo argumento despues de `--` corre el comando en la shell del sistema
   (`cmd.exe` en Windows, `/bin/sh` en otros). Con varios, lo lanza sin shell.
+- Sin shell, Windows no lanza un `.cmd` ni un `.bat`. Los comandos que instala
+  npm (`codegraph`, `npx`, `npm`) son `.cmd`, y fallan con
+  `spawn <nombre> ENOENT`. Para esos, pasar el comando entero como un solo
+  argumento entre comillas: `-- "codegraph index -f"`.
 - El comando arranca con la entrada estandar cerrada.
 - Sin `--log`, la salida y los errores del comando salen por la salida y los
   errores de `con-limite`. Con `--log`, los dos van al archivo (se crea o se
