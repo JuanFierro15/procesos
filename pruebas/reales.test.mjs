@@ -10,6 +10,7 @@ import {
   buscarProceso,
   borrarEstado,
   crearEstado,
+  dormir,
   durmiente,
   ejecutarArchivo,
   entorno,
@@ -689,6 +690,104 @@ test(
         await matarSolo(comando.pid);
         await matarSolo(externo.pid);
       }
+    });
+  },
+);
+
+test(
+  'R1: si falla la lista final por tiempo, cierra el comando y deja el registro',
+  { timeout: 120000 },
+  async () => {
+    await conEstado(async (estado) => {
+      const script = await escribirScript(estado, 'vive-un-minuto.mjs', ESCRIBE_PID);
+      const archivoPid = path.join(estado, 'comando.pid');
+      const resultado = await ejecutarArchivo(
+        CON_LIMITE,
+        ['--minutos', '0.05', '--', process.execPath, script, archivoPid],
+        { env: entorno(estado, { PROCESOS_PRUEBA_FALLA_LISTA: '1' }) },
+      );
+      assert.equal(resultado.codigo, 124, resultado.errores);
+      assert.ok(
+        resultado.errores.includes(
+          '[con-limite] no se pudo listar procesos al terminar; el registro queda para huerfanos.mjs',
+        ),
+        resultado.errores,
+      );
+
+      const pidComando = Number((await fsp.readFile(archivoPid, 'utf8')).trim());
+      assert.ok(Number.isInteger(pidComando) && pidComando > 0);
+      vigilar(pidComando);
+
+      // A mas tardar 10 s despues de que termino con-limite.
+      const limite = Date.now() + 10000;
+      while (await estaVivo(pidComando)) {
+        assert.ok(Date.now() <= limite, 'el comando siguio vivo 10 s despues de con-limite');
+        await dormir(200);
+      }
+
+      const registros = await registrosDe(estado);
+      assert.equal(registros.length, 1);
+      assert.ok(registros[0].datos.descendientes.some((item) => item.pid === pidComando));
+    });
+  },
+);
+
+test(
+  'R2: con la lista final fallando, un comando que sale con 3 deja el registro; sin la variable lo borra',
+  { timeout: 120000 },
+  async () => {
+    const estadoConFalla = await crearEstado();
+    const estadoNormal = await crearEstado();
+    try {
+      const conFalla = await ejecutarArchivo(
+        CON_LIMITE,
+        ['--', process.execPath, '-e', 'process.exit(3)'],
+        { env: entorno(estadoConFalla, { PROCESOS_PRUEBA_FALLA_LISTA: '1' }) },
+      );
+      assert.equal(conFalla.codigo, 3, conFalla.errores);
+      assert.equal((await registrosDe(estadoConFalla)).length, 1);
+
+      const sinFalla = await ejecutarArchivo(
+        CON_LIMITE,
+        ['--', process.execPath, '-e', 'process.exit(3)'],
+        { env: entorno(estadoNormal) },
+      );
+      assert.equal(sinFalla.codigo, 3, sinFalla.errores);
+      assert.equal((await registrosDe(estadoNormal)).length, 0);
+    } finally {
+      await borrarEstado(estadoConFalla);
+      await borrarEstado(estadoNormal);
+    }
+  },
+);
+
+test(
+  'R3: huerfanos --cerrar procesa el registro que deja la lista final fallida y lo borra',
+  { timeout: 120000 },
+  async () => {
+    await conEstado(async (estado) => {
+      const script = await escribirScript(estado, 'vive-un-minuto.mjs', ESCRIBE_PID);
+      const archivoPid = path.join(estado, 'comando.pid');
+      const conLimite = await ejecutarArchivo(
+        CON_LIMITE,
+        ['--minutos', '0.05', '--', process.execPath, script, archivoPid],
+        { env: entorno(estado, { PROCESOS_PRUEBA_FALLA_LISTA: '1' }) },
+      );
+      assert.equal(conLimite.codigo, 124, conLimite.errores);
+
+      const pidComando = Number((await fsp.readFile(archivoPid, 'utf8')).trim());
+      vigilar(pidComando);
+      await esperar(async () => !(await estaVivo(pidComando)), {
+        descripcion: 'que el comando quede muerto antes de huerfanos',
+      });
+      assert.equal((await registrosDe(estado)).length, 1);
+
+      const cerrando = await ejecutarArchivo(HUERFANOS, ['--cerrar'], {
+        env: entorno(estado),
+      });
+      assert.equal(cerrando.codigo, 0, cerrando.errores);
+      assert.match(cerrando.salida, /^cerrados: \d+$/m);
+      assert.equal((await registrosDe(estado)).length, 0);
     });
   },
 );

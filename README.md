@@ -1,7 +1,8 @@
 # procesos
 
-Herramienta para lanzar comandos sin dejar procesos colgados. Funciona en
-Windows 11, Linux y macOS, con Node.js y sin dependencias externas.
+Herramienta para lanzar comandos sin dejar procesos colgados.
+Probada en Windows 11. En Linux y macOS corre, con los limites que dice
+"Limites conocidos". Usa Node.js, sin dependencias externas.
 
 ## Para que sirve
 
@@ -85,6 +86,9 @@ node huerfanos.mjs --resumen  # una linea, para avisos
   registro invalido.
 - `--resumen` no imprime nada si no hay huerfanos. Si los hay, imprime una sola
   linea con el total, los nombres y el comando para cerrarlos.
+- Un argumento que no sea `--cerrar` ni `--resumen` termina con 2, sin listar ni
+  cerrar nada, y muestra el uso. `--cerrar` y `--resumen` juntos tambien
+  terminan con 2.
 
 Un registro se considera abandonado cuando su `con-limite` (por PID y hora de
 inicio) ya no esta en la lista de procesos. De esos registros se listan solo los
@@ -99,11 +103,15 @@ llevan mas de `PROCESOS_EDAD_NAVEGADOR_MIN` minutos vivos.
 
 - `PROCESOS_ESTADO`: carpeta de los registros. Por defecto, `estado/` junto a la
   herramienta.
-- `PROCESOS_POLL_MS`: cada cuantos milisegundos se observan los procesos y se
-  reescribe el registro. Por defecto 2000. Un valor no numerico, 0 o negativo
-  usa 2000.
+- `PROCESOS_POLL_MS`: cada cuantos milisegundos se reescribe el registro. Por
+  defecto 2000. Un valor no numerico, 0 o negativo usa 2000. No controla la
+  observacion de procesos: esa corre cada `min(PROCESOS_POLL_MS, 250)` ms, con
+  un minimo de 50 ms en Windows y de 100 ms en los demas sistemas.
 - `PROCESOS_EDAD_NAVEGADOR_MIN`: edad minima en minutos para considerar
   huerfano a un navegador headless. Por defecto 10.
+- `PROCESOS_PRUEBA_FALLA_LISTA`: solo para pruebas. Si vale `1`, la lista final
+  de procesos de `con-limite` falla de forma simulada (el observador no se
+  afecta), el registro queda para `huerfanos.mjs` y se avisa por los errores.
 
 ## Limites conocidos
 
@@ -112,8 +120,14 @@ llevan mas de `PROCESOS_EDAD_NAVEGADOR_MIN` minutos vivos.
   el comando lanzado, que se reconoce desde el inicio y queda en el registro.
 - En Windows, las senales llegan solo con Ctrl+C o al cerrarse la consola. Si a
   `con-limite` lo matan de golpe, su registro queda para `huerfanos.mjs`.
-- No hay una prueba automatica del caso en que no se puede obtener la lista de
-  procesos.
+- En Linux y macOS, `ps` da la hora de inicio con precision de segundos: un hijo
+  que nace en el mismo segundo que el comando puede no reconocerse si el comando
+  muere antes de la primera observacion.
+- En macOS, si la ruta de un navegador tiene espacios, su nombre no se reconoce
+  como navegador headless.
+- `huerfanos.mjs --cerrar` cierra cada proceso registrado, no su subarbol.
+- La falla de la lista de procesos solo se prueba de forma simulada, con
+  `PROCESOS_PRUEBA_FALLA_LISTA`.
 
 ## Pruebas
 
