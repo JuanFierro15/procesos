@@ -125,7 +125,8 @@ llevan mas de `PROCESOS_EDAD_NAVEGADOR_MIN` minutos vivos.
   muere antes de la primera observacion.
 - En macOS, si la ruta de un navegador tiene espacios, su nombre no se reconoce
   como navegador headless.
-- `huerfanos.mjs --cerrar` cierra cada proceso registrado, no su subarbol.
+- En Linux y macOS, `huerfanos.mjs --cerrar`
+  cierra cada proceso registrado, no su subarbol.
 - La falla de la lista de procesos solo se prueba de forma simulada, con
   `PROCESOS_PRUEBA_FALLA_LISTA`.
 

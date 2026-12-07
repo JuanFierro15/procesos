@@ -45,13 +45,14 @@ test('C1+C3: la lista final fallida deja el registro y huerfanos --cerrar lo pro
       { env: entorno(estado, { PROCESOS_PRUEBA_FALLA_LISTA: '1' }) },
     );
 
-    // C1: codigo 124 y el mensaje exacto en los errores.
-    assert.equal(r.codigo, 124, r.errores);
-    assert.ok(r.errores.includes(MENSAJE_FALLA_LISTA), r.errores);
-
+    // Vigilar primero: si falla una asercion, el finally igual lo cierra.
     const pidComando = Number((await fsp.readFile(archivoPid, 'utf8')).trim());
     assert.ok(Number.isInteger(pidComando) && pidComando > 0);
     vigilar(pidComando);
+
+    // C1: codigo 124 y el mensaje exacto en los errores.
+    assert.equal(r.codigo, 124, r.errores);
+    assert.ok(r.errores.includes(MENSAJE_FALLA_LISTA), r.errores);
 
     // C1: el script queda muerto a mas tardar 10 s despues de que termina con-limite.
     const tope = Date.now() + 10000;
