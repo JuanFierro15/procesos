@@ -73,6 +73,21 @@ writeFileSync(process.argv[3], String(nieto.pid));
 setTimeout(() => process.exit(0), 100);
 `;
 
+// Escribe su propio PID en un archivo y sigue vivo hasta que lo cierren.
+const ESCRIBE_PID = `
+import { writeFileSync } from 'node:fs';
+writeFileSync(process.argv[2], String(process.pid));
+setInterval(() => {}, 1000);
+`;
+
+// Lanza un hijo y sigue vivo; imprime su PID y el del hijo.
+const COMANDO_CON_HIJO = `
+import { spawn } from 'node:child_process';
+const hijo = spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], { stdio: 'ignore', windowsHide: true });
+process.stdout.write(process.pid + ' ' + hijo.pid + '\\n');
+setInterval(() => {}, 1000);
+`;
+
 after(async () => {
   await limpiarVigilados();
 });
@@ -539,3 +554,141 @@ test('C7: el listado tiene el formato pedido y no cierra nada', { timeout: 60000
     assert.equal(await estaVivo(externo.pid, procesoExterno.inicioMs), true);
   });
 });
+
+test(
+  'C1 nuevo: durante la corrida el registro incluye al comando lanzado una sola vez, con su inicio real',
+  { timeout: 120000 },
+  async () => {
+    await conEstado(async (estado) => {
+      const script = await escribirScript(estado, 'escribe-pid.mjs', ESCRIBE_PID);
+      const archivoPid = path.join(estado, 'comando.pid');
+      const { hijo, cerrado } = lanzar(
+        CON_LIMITE,
+        ['--minutos', '0.15', '--', process.execPath, script, archivoPid],
+        entorno(estado),
+      );
+      let pidComando = null;
+      try {
+        await esperar(
+          async () => {
+            try {
+              pidComando = Number((await fsp.readFile(archivoPid, 'utf8')).trim());
+            } catch {
+              return false;
+            }
+            return Number.isInteger(pidComando) && pidComando > 0;
+          },
+          { descripcion: 'que el comando escriba su PID' },
+        );
+        const procesoComando = await vigilarProceso(pidComando);
+        assert.ok(procesoComando);
+
+        let entradas = [];
+        await esperar(
+          async () => {
+            const registros = await registrosDe(estado);
+            const datos = registros[0] ? registros[0].datos : null;
+            if (!datos || !Array.isArray(datos.descendientes)) return false;
+            entradas = datos.descendientes.filter((item) => item.pid === pidComando);
+            return (
+              entradas.length === 1 &&
+              Math.abs(entradas[0].inicioMs - procesoComando.inicioMs) <= 2000
+            );
+          },
+          { descripcion: 'que el registro tenga exactamente una entrada con el PID del comando' },
+        );
+        assert.equal(entradas.length, 1);
+        assert.ok(Math.abs(entradas[0].inicioMs - procesoComando.inicioMs) <= 2000);
+
+        assert.equal(await cerrado, 124);
+        await esperar(async () => !(await estaVivo(pidComando, procesoComando.inicioMs)), {
+          descripcion: 'que el comando cierre al agotarse el tiempo',
+        });
+        assert.equal((await registrosDe(estado)).length, 0);
+      } finally {
+        await matarSolo(hijo.pid);
+      }
+    });
+  },
+);
+
+test(
+  'C3 nuevo: un registro abandonado con el comando vivo lista y cierra el comando y su hijo',
+  { timeout: 120000 },
+  async () => {
+    await conEstado(async (estado) => {
+      const script = await escribirScript(estado, 'comando-con-hijo.mjs', COMANDO_CON_HIJO);
+      const { hijo: comando, salida } = lanzar(script, [], entorno(estado));
+      const externo = durmiente();
+      vigilar(externo.pid);
+      let pidComando = null;
+      let pidHijo = null;
+      try {
+        await esperar(
+          () => {
+            const coincidencia = /^(\d+) (\d+)$/m.exec(salida.texto);
+            if (!coincidencia) return false;
+            pidComando = Number(coincidencia[1]);
+            pidHijo = Number(coincidencia[2]);
+            return true;
+          },
+          { descripcion: 'que el comando imprima los PID' },
+        );
+        vigilar(pidComando);
+        vigilar(pidHijo);
+        const infoComando = await vigilarProceso(pidComando);
+        const infoHijo = await vigilarProceso(pidHijo);
+        assert.ok(infoComando);
+        assert.ok(infoHijo);
+        assert.equal(await estaVivo(externo.pid), true);
+
+        await escribirRegistroFalso(estado, {
+          pid: 2147483100,
+          inicioMs: 1,
+          comando: 'node con-limite.mjs -- node comando-con-hijo.mjs',
+          carpeta: RAIZ,
+          etiqueta: 'comando vivo',
+          descendientes: [
+            {
+              pid: infoComando.pid,
+              ppid: 1,
+              nombre: infoComando.nombre,
+              comando: infoComando.comando,
+              inicioMs: infoComando.inicioMs,
+            },
+            {
+              pid: infoHijo.pid,
+              ppid: infoComando.pid,
+              nombre: infoHijo.nombre,
+              comando: infoHijo.comando,
+              inicioMs: infoHijo.inicioMs,
+            },
+          ],
+        });
+
+        const listado = await ejecutarArchivo(HUERFANOS, [], { env: entorno(estado) });
+        assert.equal(listado.codigo, 0, listado.errores);
+        assert.match(listado.salida, new RegExp(`^${infoComando.pid} `, 'm'));
+        assert.match(listado.salida, new RegExp(`^${infoHijo.pid} `, 'm'));
+        assert.match(listado.salida, /^2 procesos huerfanos$/m);
+        assert.equal(await estaVivo(infoComando.pid, infoComando.inicioMs), true);
+        assert.equal(await estaVivo(infoHijo.pid, infoHijo.inicioMs), true);
+
+        const cerrando = await ejecutarArchivo(HUERFANOS, ['--cerrar'], { env: entorno(estado) });
+        assert.equal(cerrando.codigo, 0, cerrando.errores);
+        assert.equal(cerrando.salida.trim(), 'cerrados: 2');
+        await esperar(async () => !(await estaVivo(infoComando.pid, infoComando.inicioMs)), {
+          descripcion: 'que --cerrar cierre al comando',
+        });
+        await esperar(async () => !(await estaVivo(infoHijo.pid, infoHijo.inicioMs)), {
+          descripcion: 'que --cerrar cierre al hijo del comando',
+        });
+        assert.equal((await registrosDe(estado)).length, 0);
+        assert.equal(await estaVivo(externo.pid), true);
+      } finally {
+        await matarSolo(comando.pid);
+        await matarSolo(externo.pid);
+      }
+    });
+  },
+);

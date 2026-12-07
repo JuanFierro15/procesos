@@ -205,6 +205,58 @@ test('elegirHuerfanos nunca devuelve los procesos propios ni sus ancestros', () 
   assert.deepEqual(resultado, []);
 });
 
+test('elegirHuerfanos devuelve el comando lanzado que sigue vivo con el origen del registro', () => {
+  const registro = {
+    pid: 100,
+    inicioMs: 1000,
+    comando: 'node con-limite.mjs -- node lanza.mjs',
+    etiqueta: 'comando vivo',
+    descendientes: [
+      { pid: 200, ppid: 100, nombre: 'node.exe', comando: 'node lanza.mjs', inicioMs: 5000 },
+      { pid: 300, ppid: 200, nombre: 'node.exe', comando: 'node nieto.mjs', inicioMs: 6000 },
+    ],
+  };
+  const procesos = [proceso(200, 100, 5000), proceso(300, 200, 6000)];
+  const resultado = elegirHuerfanos({ registros: [registro], procesos });
+  assert.deepEqual(
+    resultado.map((item) => [item.pid, item.origen]),
+    [
+      [200, 'comando vivo'],
+      [300, 'comando vivo'],
+    ],
+  );
+});
+
+test('elegirHuerfanos no devuelve el comando si su con-limite sigue vivo', () => {
+  const registro = {
+    pid: 100,
+    inicioMs: 1000,
+    comando: 'node con-limite.mjs',
+    descendientes: [{ pid: 200, ppid: 100, nombre: 'node.exe', comando: 'node lanza.mjs', inicioMs: 5000 }],
+  };
+  const procesos = [proceso(100, 1, 1000), proceso(200, 100, 5000)];
+  assert.deepEqual(elegirHuerfanos({ registros: [registro], procesos }), []);
+});
+
+test('elegirHuerfanos no devuelve el comando si el PID vive con un inicio a mas de 2 s', () => {
+  const registro = {
+    pid: 100,
+    inicioMs: 1000,
+    comando: 'node con-limite.mjs',
+    descendientes: [{ pid: 200, ppid: 100, nombre: 'node.exe', comando: 'node lanza.mjs', inicioMs: 5000 }],
+  };
+  const lejano = elegirHuerfanos({
+    registros: [registro],
+    procesos: [proceso(200, 100, 7001)],
+  });
+  assert.deepEqual(lejano, []);
+  const enElLimite = elegirHuerfanos({
+    registros: [registro],
+    procesos: [proceso(200, 100, 7000)],
+  });
+  assert.deepEqual(enElLimite.map((item) => item.pid), [200]);
+});
+
 function navegador({ pid = 500, ppid = 1, nombre = 'chrome.exe', comando = 'chrome --headless', inicioMs = 0 } = {}) {
   return { pid, ppid, nombre, comando, inicioMs };
 }

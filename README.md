@@ -46,8 +46,10 @@ node con-limite.mjs [--minutos <n>] [--log <archivo>] [--etiqueta <texto>] -- <c
 - Si llega SIGINT, SIGTERM o SIGHUP, cierra el comando y sus descendientes y
   sale con 130.
 - Mientras corre, guarda el registro `<estado>/<pid>-<inicioMs>.json` con el
-  comando, la carpeta, la etiqueta y los descendientes que fue viendo. El
-  registro se escribe de forma atomica y se borra al terminar.
+  comando, la carpeta, la etiqueta y los descendientes que fue viendo, incluido
+  el propio comando lanzado (una sola vez: el proceso real si ya lo vio, o uno
+  provisional con la hora del lanzamiento si todavia no). El registro se escribe
+  de forma atomica y se borra al terminar.
 
 Ejemplos:
 
@@ -82,7 +84,9 @@ node huerfanos.mjs --resumen  # una linea, para avisos
 
 Un registro se considera abandonado cuando su `con-limite` (por PID y hora de
 inicio) ya no esta en la lista de procesos. De esos registros se listan solo los
-descendientes que siguen vivos con el mismo PID y la misma hora de inicio.
+descendientes que siguen vivos con el mismo PID y la misma hora de inicio. Como
+el comando lanzado tambien queda en `descendientes`, si sigue vivo despues de la
+muerte de su `con-limite` tambien se lista y `--cerrar` lo cierra con su arbol.
 Tambien se listan los navegadores headless (`chrome`, `msedge`, `chromium`,
 `headless_shell`) con `--headless`, sin `--type=`, cuyo padre ya no existe y que
 llevan mas de `PROCESOS_EDAD_NAVEGADOR_MIN` minutos vivos.
@@ -101,7 +105,7 @@ llevan mas de `PROCESOS_EDAD_NAVEGADOR_MIN` minutos vivos.
 
 - Un intermediario que vive menos que `PROCESOS_POLL_MS` y deja hijos vivos no
   se ve, asi que sus hijos no se reconocen como descendientes. La excepcion es
-  el comando lanzado, que se reconoce desde el inicio.
+  el comando lanzado, que se reconoce desde el inicio y queda en el registro.
 - En Windows, las senales llegan solo con Ctrl+C o al cerrarse la consola. Si a
   `con-limite` lo matan de golpe, su registro queda para `huerfanos.mjs`.
 - No hay una prueba automatica del caso en que no se puede obtener la lista de

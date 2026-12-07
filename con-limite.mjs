@@ -101,6 +101,7 @@ async function main() {
   let temporizador = null;
   let intervaloRegistro = null;
   let promesaEscritura = Promise.resolve();
+  let provisional = null;
 
   const observador = iniciarObservador({
     intervaloMs: pollMs,
@@ -137,8 +138,24 @@ async function main() {
 
   const archivo = path.join(estado, nombreRegistro(process.pid, inicioPropio));
 
+  const esRaizRegistrada = (proceso) =>
+    Boolean(raiz) && proceso.pid === raiz.pid && mismoInicio(proceso.inicioMs, raiz.inicioMs);
+
+  // Descendientes del registro: el arbol observado mas el comando lanzado, que
+  // armarArbol deja afuera por ser la raiz. Va una sola vez: el proceso real si
+  // ya se vio, o el provisional del lanzamiento si todavia no aparece.
+  const descendientesConRaiz = (procesos) => {
+    if (!raiz) return [];
+    const descendientes = armarArbol({ raiz, procesos });
+    if (descendientes.some(esRaizRegistrada)) return descendientes;
+    const real = procesos.find((proceso) => proceso !== provisional && esRaizRegistrada(proceso));
+    const entrada = real || provisional;
+    if (entrada) descendientes.push(entrada);
+    return descendientes;
+  };
+
   const escribirAhora = async () => {
-    const descendientes = raiz ? armarArbol({ raiz, procesos: [...observados.values()] }) : [];
+    const descendientes = descendientesConRaiz([...observados.values()]);
     await escribirRegistro(estado, {
       pid: process.pid,
       inicioMs: inicioPropio,
@@ -179,7 +196,7 @@ async function main() {
   // Con esto sus hijos se reconocen y se cierran igual.
   if (hijo && Number.isInteger(hijo.pid) && hijo.pid > 0) {
     raiz = { pid: hijo.pid, inicioMs: inicioLanzamiento };
-    const provisional = {
+    provisional = {
       pid: hijo.pid,
       ppid: process.pid,
       nombre: path.basename(config.comandoArgs[0]),
@@ -301,16 +318,17 @@ async function main() {
           }
         }
 
-        // Ultima lista y descendientes registrados que sigan vivos.
+        // Ultima lista y descendientes registrados que sigan vivos. El comando
+        // (la raiz) no se cierra aca: con tiempo agotado o una senal ya se cerro
+        // arriba, y en una salida normal ya termino.
         const todos = new Map(observados);
         for (const proceso of lista || []) todos.set(`${proceso.pid}|${proceso.inicioMs}`, proceso);
-        const descendientes = raiz
-          ? armarArbol({ raiz, procesos: [...todos.values()] })
-          : [];
+        const descendientes = descendientesConRaiz([...todos.values()]);
 
         const cerradosAhora = [];
         if (lista) {
           for (const descendiente of descendientes) {
+            if (esRaizRegistrada(descendiente)) continue;
             const vivo = lista.some(
               (proceso) =>
                 proceso.pid === descendiente.pid &&
