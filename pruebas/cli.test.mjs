@@ -4,9 +4,11 @@ import { promises as fsp } from 'node:fs';
 import path from 'node:path';
 import {
   CON_LIMITE,
+  HUERFANOS,
   borrarEstado,
   crearEstado,
   entorno,
+  escribirRegistroFalso,
   ejecutarArchivo,
 } from './ayudas.mjs';
 
@@ -131,4 +133,42 @@ test('termina con el codigo del comando', async () => {
     { env: entorno(estado) },
   );
   assert.equal(resultado.codigo, 7);
+});
+
+test('huerfanos rechaza argumentos desconocidos y la combinacion de modos', async () => {
+  const uso = 'uso: node huerfanos.mjs [--cerrar | --resumen]';
+  const estadoPropio = await crearEstado();
+  try {
+    const archivo = await escribirRegistroFalso(estadoPropio, {
+      pid: 2147483999,
+      inicioMs: 1,
+      comando: 'viejo',
+      descendientes: [],
+    });
+
+    const desconocido = await ejecutarArchivo(HUERFANOS, ['--cerar'], {
+      env: entorno(estadoPropio),
+    });
+    assert.equal(desconocido.codigo, 2);
+    assert.equal(desconocido.salida, '');
+    assert.deepEqual(desconocido.errores.trimEnd().split(/\r?\n/), [
+      'huerfanos: argumento desconocido: --cerar',
+      uso,
+    ]);
+
+    const juntos = await ejecutarArchivo(HUERFANOS, ['--cerrar', '--resumen'], {
+      env: entorno(estadoPropio),
+    });
+    assert.equal(juntos.codigo, 2);
+    assert.equal(juntos.salida, '');
+    assert.deepEqual(juntos.errores.trimEnd().split(/\r?\n/), [
+      'huerfanos: --cerrar y --resumen no van juntos',
+      uso,
+    ]);
+
+    // Ni el listado ni el cierre tocaron el registro.
+    assert.ok(await fsp.stat(archivo));
+  } finally {
+    await borrarEstado(estadoPropio);
+  }
 });

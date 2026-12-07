@@ -18,6 +18,8 @@ import {
 
 const RUTA = fileURLToPath(import.meta.url);
 
+const USO = 'uso: node huerfanos.mjs [--cerrar | --resumen]';
+
 function recortar(texto, limite = 120) {
   const valor = typeof texto === 'string' ? texto : '';
   return valor.slice(0, limite);
@@ -30,8 +32,21 @@ function minutosVivo(ahoraMs, inicioMs) {
 
 async function main() {
   const argumentos = process.argv.slice(2);
+  const desconocido = argumentos.find(
+    (argumento) => argumento !== '--cerrar' && argumento !== '--resumen',
+  );
+  if (desconocido !== undefined) {
+    process.stderr.write(`huerfanos: argumento desconocido: ${desconocido}\n${USO}\n`);
+    process.exitCode = 2;
+    return;
+  }
   const modoCerrar = argumentos.includes('--cerrar');
   const modoResumen = argumentos.includes('--resumen');
+  if (modoCerrar && modoResumen) {
+    process.stderr.write(`huerfanos: --cerrar y --resumen no van juntos\n${USO}\n`);
+    process.exitCode = 2;
+    return;
+  }
 
   const estado = carpetaEstado();
   const { registros, errores } = await leerRegistros(estado);

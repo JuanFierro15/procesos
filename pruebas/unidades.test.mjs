@@ -1,15 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { promises as fsp } from 'node:fs';
+import path from 'node:path';
 import {
   armarArbol,
   edadNavegadorMs,
   elegirHuerfanos,
   esNavegadorHeadless,
   intervaloPollMs,
+  leerRegistro,
+  leerRegistros,
   mismoInicio,
   parsearPs,
   propiosDe,
 } from '../lib/procesos.mjs';
+import { RAIZ, borrarEstado, crearEstado } from './ayudas.mjs';
 
 function proceso(pid, ppid, inicioMs, nombre = 'node.exe', comando = `comando ${pid}`) {
   return { pid, ppid, nombre, comando, inicioMs };
@@ -348,4 +353,88 @@ test('parsearPs entiende el formato de ps con lstart', () => {
   assert.equal(procesoParseado.nombre, 'node');
   assert.equal(procesoParseado.comando, '/usr/bin/node script.mjs');
   assert.equal(procesoParseado.inicioMs, Date.parse('Mon Dec  7 10:20:00 2026'));
+});
+
+test('elegirHuerfanos protege los navegadores de un registro con con-limite vivo', () => {
+  const ahora = 5000000;
+  const inicioViejo = ahora - 700000;
+  const conLimite = proceso(100, 1, 1000, 'node.exe', 'node con-limite.mjs');
+  const protegido = navegador({ pid: 600, ppid: 42, inicioMs: inicioViejo });
+  const ajeno = navegador({ pid: 601, ppid: 43, inicioMs: inicioViejo });
+  const registro = {
+    pid: 100,
+    inicioMs: 1000,
+    comando: 'node con-limite.mjs',
+    descendientes: [
+      {
+        pid: 600,
+        ppid: 42,
+        nombre: 'chrome.exe',
+        comando: 'chrome --headless',
+        // Mismo PID e inicio con la tolerancia de mismoInicio.
+        inicioMs: inicioViejo + 1500,
+      },
+    ],
+  };
+
+  const conVivo = elegirHuerfanos({
+    registros: [registro],
+    procesos: [conLimite, protegido, ajeno],
+    ahoraMs: ahora,
+    edadNavegadorMs: 600000,
+  });
+  assert.deepEqual(conVivo.map((item) => item.pid), [601]);
+
+  // Con el con-limite muerto, el navegador se marca una sola vez como
+  // descendiente del registro (no tambien como navegador headless).
+  const conMuerto = elegirHuerfanos({
+    registros: [registro],
+    procesos: [protegido, ajeno],
+    ahoraMs: ahora,
+    edadNavegadorMs: 600000,
+  });
+  assert.deepEqual(
+    conMuerto.map((item) => [item.pid, item.origen]),
+    [
+      [600, 'node con-limite.mjs'],
+      [601, 'navegador headless'],
+    ],
+  );
+});
+
+test('leerRegistro devuelve null si el archivo no existe', async () => {
+  const estado = await crearEstado();
+  try {
+    assert.equal(await leerRegistro(path.join(estado, '123-456.json')), null);
+
+    const valido = path.join(estado, '100-1000.json');
+    await fsp.writeFile(
+      valido,
+      JSON.stringify({ pid: 100, inicioMs: 1000, descendientes: [] }),
+      'utf8',
+    );
+    const invalido = path.join(estado, '200-2000.json');
+    await fsp.writeFile(invalido, '{ esto no es json', 'utf8');
+
+    const { registros, errores } = await leerRegistros(estado);
+    assert.equal(registros.length, 1);
+    assert.equal(registros[0].pid, 100);
+    assert.equal(registros[0].archivo, valido);
+    assert.equal(errores.length, 1);
+    assert.ok(errores[0].startsWith(`registro invalido: ${invalido} (`), errores[0]);
+  } finally {
+    await borrarEstado(estado);
+  }
+});
+
+test('README describe el sondeo, la variable de prueba y los limites de Linux y macOS', async () => {
+  const texto = await fsp.readFile(path.join(RAIZ, 'README.md'), 'utf8');
+  assert.ok(texto.includes('min(PROCESOS_POLL_MS, 250)'), texto);
+  assert.ok(texto.includes('minimo de 50 ms en Windows y de 100 ms en los demas'), texto);
+  assert.ok(texto.includes('PROCESOS_PRUEBA_FALLA_LISTA'), texto);
+  assert.ok(texto.includes('solo para pruebas'), texto);
+  assert.match(texto, /Probada en\s+Windows 11/, texto);
+  assert.ok(texto.includes('precision de segundos'), texto);
+  assert.ok(texto.includes('ruta de un navegador tiene espacios'), texto);
+  assert.ok(texto.includes('no su subarbol'), texto);
 });

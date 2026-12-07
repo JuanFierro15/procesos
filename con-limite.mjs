@@ -253,6 +253,10 @@ async function main() {
     });
 
   const listarSeguro = async () => {
+    if (process.env.PROCESOS_PRUEBA_FALLA_LISTA === '1') {
+      avisar('no se pudo listar procesos: falla simulada');
+      return null;
+    }
     try {
       return await listarProcesos();
     } catch (error) {
@@ -262,6 +266,7 @@ async function main() {
   };
 
   let cerrados = 0;
+  let falloLista = false;
 
   const salir = (codigo) => {
     process.exitCode = codigo;
@@ -303,18 +308,30 @@ async function main() {
         }
 
         let lista = await listarSeguro();
+        falloLista = lista === null;
+        if (falloLista) {
+          avisar(
+            'no se pudo listar procesos al terminar; el registro queda para huerfanos.mjs',
+          );
+        }
 
         // Si mataron o vencieron al comando, cerrar su arbol.
         if (motivo !== 'normal' && hijo) {
-          const objetivoHijo = (lista || []).find(
-            (proceso) =>
-              proceso.pid === hijo.pid &&
-              (raiz ? mismoInicio(proceso.inicioMs, raiz.inicioMs) : proceso.inicioMs >= inicioLanzamiento - 2000),
-          );
-          if (objetivoHijo) {
-            if (await cerrarProceso(hijo.pid)) cerrados++;
-            const resultado = await esperarQueMueran([objetivoHijo], { limiteMs: 5000 });
-            if (resultado.lista) lista = resultado.lista;
+          if (falloLista) {
+            // Sin lista no se puede confirmar el inicio, pero Node mantiene
+            // reservado el PID del hijo mientras no lo recoja: es seguro.
+            if (codigoHijo === null && (await cerrarProceso(hijo.pid))) cerrados++;
+          } else {
+            const objetivoHijo = lista.find(
+              (proceso) =>
+                proceso.pid === hijo.pid &&
+                (raiz ? mismoInicio(proceso.inicioMs, raiz.inicioMs) : proceso.inicioMs >= inicioLanzamiento - 2000),
+            );
+            if (objetivoHijo) {
+              if (await cerrarProceso(hijo.pid)) cerrados++;
+              const resultado = await esperarQueMueran([objetivoHijo], { limiteMs: 5000 });
+              if (resultado.lista) lista = resultado.lista;
+            }
           }
         }
 
@@ -345,10 +362,12 @@ async function main() {
           await esperarQueMueran(cerradosAhora, { limiteMs: 4000 });
         }
 
-        try {
-          await borrarRegistro(archivo);
-        } catch (error) {
-          avisar(`no se pudo borrar el registro: ${error.message}`);
+        if (!falloLista) {
+          try {
+            await borrarRegistro(archivo);
+          } catch (error) {
+            avisar(`no se pudo borrar el registro: ${error.message}`);
+          }
         }
 
         await esperarFinSalida(3000);
@@ -369,10 +388,12 @@ async function main() {
         salir(codigo);
       } catch (error) {
         avisar(`error al terminar: ${error.message}`);
-        try {
-          await borrarRegistro(archivo);
-        } catch {
-          // Nada mas que hacer.
+        if (!falloLista) {
+          try {
+            await borrarRegistro(archivo);
+          } catch {
+            // Nada mas que hacer.
+          }
         }
         salir(codigoProbable);
       }
