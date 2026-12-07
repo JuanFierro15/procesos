@@ -97,6 +97,16 @@ llevan mas de `PROCESOS_EDAD_NAVEGADOR_MIN` minutos vivos.
 - `PROCESOS_EDAD_NAVEGADOR_MIN`: edad minima en minutos para considerar
   huerfano a un navegador headless. Por defecto 10.
 
+## Limites conocidos
+
+- Un intermediario que vive menos que `PROCESOS_POLL_MS` y deja hijos vivos no
+  se ve, asi que sus hijos no se reconocen como descendientes. La excepcion es
+  el comando lanzado, que se reconoce desde el inicio.
+- En Windows, las senales llegan solo con Ctrl+C o al cerrarse la consola. Si a
+  `con-limite` lo matan de golpe, su registro queda para `huerfanos.mjs`.
+- No hay una prueba automatica del caso en que no se puede obtener la lista de
+  procesos.
+
 ## Pruebas
 
 ```

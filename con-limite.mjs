@@ -109,11 +109,11 @@ async function main() {
         const clave = `${proceso.pid}|${proceso.inicioMs}`;
         if (!observados.has(clave)) observados.set(clave, proceso);
         if (
-          raiz === null &&
           hijo !== null &&
           proceso.pid === hijo.pid &&
           inicioLanzamiento !== null &&
-          proceso.inicioMs >= inicioLanzamiento - 2000
+          proceso.inicioMs >= inicioLanzamiento - 2000 &&
+          (raiz === null || raiz.inicioMs !== proceso.inicioMs)
         ) {
           raiz = { pid: proceso.pid, inicioMs: proceso.inicioMs };
           encolarEscritura();
@@ -173,6 +173,21 @@ async function main() {
   } catch (error) {
     avisar(`no se pudo lanzar el comando: ${error.message}`);
     codigoHijo = 127;
+  }
+
+  // Raiz provisional: el comando pudo terminar antes de la primera observacion.
+  // Con esto sus hijos se reconocen y se cierran igual.
+  if (hijo && Number.isInteger(hijo.pid) && hijo.pid > 0) {
+    raiz = { pid: hijo.pid, inicioMs: inicioLanzamiento };
+    const provisional = {
+      pid: hijo.pid,
+      ppid: process.pid,
+      nombre: path.basename(config.comandoArgs[0]),
+      comando: comandoTexto,
+      inicioMs: inicioLanzamiento,
+    };
+    observados.set(`${provisional.pid}|${provisional.inicioMs}`, provisional);
+    encolarEscritura();
   }
 
   const destinoSalida = flujoLog || process.stdout;

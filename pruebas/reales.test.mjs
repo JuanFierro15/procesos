@@ -63,6 +63,16 @@ spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], { stdio: 'ignore', w
 setInterval(() => {}, 1000);
 `;
 
+// Lanza un nieto desacoplado, deja su PID en un archivo y termina enseguida.
+const LANZA_Y_MUERE = `
+import { spawn } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
+const nieto = spawn(process.execPath, [process.argv[2]], { stdio: 'ignore', detached: true, windowsHide: true });
+nieto.unref();
+writeFileSync(process.argv[3], String(nieto.pid));
+setTimeout(() => process.exit(0), 100);
+`;
+
 after(async () => {
   await limpiarVigilados();
 });
@@ -120,6 +130,57 @@ test(
         descripcion: 'que el nieto deje de existir',
       });
       assert.equal((await registrosDe(estado)).length, 0);
+    });
+  },
+);
+
+test(
+  'C1: cierra al nieto aunque el comando termine antes de la primera observacion',
+  { timeout: 120000 },
+  async () => {
+    await conEstado(async (estado) => {
+      const nieto = await escribirScript(estado, 'nieto.mjs', NIETO);
+      const lanza = await escribirScript(estado, 'lanza-y-muere.mjs', LANZA_Y_MUERE);
+      const archivoPid = path.join(estado, 'nieto.pid');
+      const log = path.join(estado, 'log.txt');
+      const externo = durmiente();
+      vigilar(externo.pid);
+      try {
+        const resultado = await ejecutarArchivo(
+          CON_LIMITE,
+          ['--log', log, '--', process.execPath, lanza, nieto, archivoPid],
+          { env: entorno(estado, { PROCESOS_POLL_MS: '2000' }) },
+        );
+        assert.equal(resultado.codigo, 0, resultado.errores);
+
+        let pidNieto = null;
+        await esperar(
+          async () => {
+            try {
+              pidNieto = Number((await fsp.readFile(archivoPid, 'utf8')).trim());
+            } catch {
+              return false;
+            }
+            return Number.isInteger(pidNieto) && pidNieto > 0;
+          },
+          { descripcion: 'que exista el archivo con el PID del nieto' },
+        );
+        vigilar(pidNieto);
+        await esperar(async () => !(await estaVivo(pidNieto)), {
+          descripcion: 'que el nieto del comando rapido deje de existir',
+        });
+
+        const contenido = await fsp.readFile(log, 'utf8');
+        const lineas = contenido.trimEnd().split(/\r?\n/);
+        const coincidencia = /^\[con-limite\] fin codigo=0 segundos=\d+ cerrados=(\d+)$/.exec(
+          lineas[lineas.length - 1],
+        );
+        assert.ok(coincidencia, contenido);
+        assert.ok(Number(coincidencia[1]) >= 1, contenido);
+        assert.equal(await estaVivo(externo.pid), true);
+      } finally {
+        await matarSolo(externo.pid);
+      }
     });
   },
 );

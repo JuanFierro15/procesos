@@ -98,6 +98,33 @@ test('armarArbol devuelve nada si la raiz no esta en lo observado', () => {
   assert.deepEqual(armarArbol({ raiz, procesos: observados }), []);
 });
 
+test('armarArbol reconoce a los hijos del comando con una raiz provisional', () => {
+  const raiz = { pid: 10, inicioMs: 10000 };
+  const observados = [
+    // Proceso provisional que agrega con-limite antes de la primera observacion.
+    proceso(10, 1, 10000),
+    proceso(20, 10, 10100),
+    proceso(30, 20, 10200),
+  ];
+  assert.deepEqual(
+    armarArbol({ raiz, procesos: observados }).map((item) => item.pid),
+    [20, 30],
+  );
+});
+
+test('armarArbol con una raiz provisional no cuenta un PID viejo ni a sus hijos', () => {
+  const raiz = { pid: 10, inicioMs: 10000 };
+  const observados = [
+    // Un proceso con el PID de la raiz nacio 7 s antes: no es el comando.
+    proceso(10, 1, 3000),
+    proceso(20, 10, 4000),
+    proceso(30, 20, 5000),
+    // El proceso provisional de la raiz, nacido en el lanzamiento.
+    proceso(10, 1, 10000),
+  ];
+  assert.deepEqual(armarArbol({ raiz, procesos: observados }), []);
+});
+
 test('elegirHuerfanos toma los descendientes vivos de un registro abandonado', () => {
   const registro = {
     pid: 100,
