@@ -310,6 +310,8 @@ async function main() {
         let lista = await listarSeguro();
         falloLista = lista === null;
         if (falloLista) {
+          // El registro queda: que tenga lo ultimo que vio el observador.
+          await encolarEscritura();
           avisar(
             'no se pudo listar procesos al terminar; el registro queda para huerfanos.mjs',
           );

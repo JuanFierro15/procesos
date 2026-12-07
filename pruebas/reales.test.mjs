@@ -74,6 +74,18 @@ writeFileSync(process.argv[3], String(nieto.pid));
 setTimeout(() => process.exit(0), 100);
 `;
 
+// Espera 1 s, lanza un nieto desacoplado, escribe su PID y termina 2,5 s despues.
+const LANZA_TARDE = `
+import { spawn } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
+setTimeout(() => {
+  const nieto = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', detached: true, windowsHide: true });
+  nieto.unref();
+  writeFileSync(process.argv[2], String(nieto.pid));
+  setTimeout(() => process.exit(0), 2500);
+}, 1000);
+`;
+
 // Escribe su propio PID en un archivo y sigue vivo hasta que lo cierren.
 const ESCRIBE_PID = `
 import { writeFileSync } from 'node:fs';
@@ -706,6 +718,11 @@ test(
         ['--minutos', '0.05', '--', process.execPath, script, archivoPid],
         { env: entorno(estado, { PROCESOS_PRUEBA_FALLA_LISTA: '1' }) },
       );
+      // Vigilar primero: si falla una asercion, el finally igual lo cierra.
+      const pidComando = Number((await fsp.readFile(archivoPid, 'utf8')).trim());
+      assert.ok(Number.isInteger(pidComando) && pidComando > 0);
+      vigilar(pidComando);
+
       assert.equal(resultado.codigo, 124, resultado.errores);
       assert.ok(
         resultado.errores.includes(
@@ -713,10 +730,6 @@ test(
         ),
         resultado.errores,
       );
-
-      const pidComando = Number((await fsp.readFile(archivoPid, 'utf8')).trim());
-      assert.ok(Number.isInteger(pidComando) && pidComando > 0);
-      vigilar(pidComando);
 
       // A mas tardar 10 s despues de que termino con-limite.
       const limite = Date.now() + 10000;
@@ -788,6 +801,33 @@ test(
       assert.equal(cerrando.codigo, 0, cerrando.errores);
       assert.match(cerrando.salida, /^cerrados: \d+$/m);
       assert.equal((await registrosDe(estado)).length, 0);
+    });
+  },
+);
+
+test(
+  'R3: si falla la lista final, el registro que queda trae lo ultimo que vio el observador',
+  { timeout: 120000 },
+  async () => {
+    await conEstado(async (estado) => {
+      const script = await escribirScript(estado, 'lanza-tarde.mjs', LANZA_TARDE);
+      const archivoPid = path.join(estado, 'nieto.pid');
+      // Con PROCESOS_POLL_MS alto, el registro no se reescribe solo mientras corre:
+      // el nieto queda en el archivo solo si con-limite lo vuelca al terminar.
+      const resultado = await ejecutarArchivo(
+        CON_LIMITE,
+        ['--', process.execPath, script, archivoPid],
+        { env: entorno(estado, { PROCESOS_PRUEBA_FALLA_LISTA: '1', PROCESOS_POLL_MS: '60000' }) },
+      );
+      const pidNieto = Number((await fsp.readFile(archivoPid, 'utf8')).trim());
+      assert.ok(Number.isInteger(pidNieto) && pidNieto > 0);
+      vigilar(pidNieto);
+
+      assert.equal(resultado.codigo, 0, resultado.errores);
+      const registros = await registrosDe(estado);
+      assert.equal(registros.length, 1);
+      const pids = (registros[0].datos.descendientes || []).map((descendiente) => descendiente.pid);
+      assert.ok(pids.includes(pidNieto), JSON.stringify(registros[0].datos.descendientes));
     });
   },
 );
