@@ -10,6 +10,7 @@ import {
   buscarPidConComando,
   borrarEstado,
   crearEstado,
+  dormir,
   durmiente,
   ejecutarArchivo,
   entorno,
@@ -102,6 +103,105 @@ const hijo = spawn(process.execPath, process.argv.slice(2), {
 hijo.on('exit', (codigo) => process.exit(codigo ?? 0));
 `;
 
+// Ayudantes falsos de las pruebas p1b: hablan el protocolo de guardian.cs por
+// stdin/stdout. Se escriben con String.raw para conservar los \n del codigo.
+const AYUDANTE_ATRASADO = String.raw`
+const { writeFileSync } = require('node:fs');
+const decir = (texto) => process.stdout.write(texto + '\n');
+const recibir = (linea) => {
+  if (linea.startsWith('asignar ')) {
+    setTimeout(() => {
+      decir('ok');
+      writeFileSync(process.argv[2], 'ok');
+    }, 1500);
+  } else if (linea === 'cerrar') {
+    decir('cerrados 11,22');
+    process.exit(0);
+  }
+};
+decir('listo');
+let pendiente = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (trozo) => {
+  pendiente += trozo;
+  let corte;
+  while ((corte = pendiente.indexOf('\n')) !== -1) {
+    const linea = pendiente.slice(0, corte);
+    pendiente = pendiente.slice(corte + 1);
+    recibir(linea);
+  }
+});
+`;
+
+const AYUDANTE_ORDEN = String.raw`
+const { appendFileSync } = require('node:fs');
+const decir = (texto) => process.stdout.write(texto + '\n');
+const recibir = (linea) => {
+  appendFileSync(process.argv[2], linea + '\n');
+  if (linea.startsWith('asignar ')) {
+    setTimeout(() => decir('ok'), 300);
+  } else if (linea === 'cerrar') {
+    decir('cerrados 33');
+    process.exit(0);
+  }
+};
+decir('listo');
+let pendiente = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (trozo) => {
+  pendiente += trozo;
+  let corte;
+  while ((corte = pendiente.indexOf('\n')) !== -1) {
+    const linea = pendiente.slice(0, corte);
+    pendiente = pendiente.slice(corte + 1);
+    recibir(linea);
+  }
+});
+`;
+
+const AYUDANTE_SALE = String.raw`
+const decir = (texto) => process.stdout.write(texto + '\n');
+const recibir = (linea) => {
+  if (linea === 'cerrar') {
+    decir('cerrados 44,55');
+    process.exit(0);
+  }
+};
+decir('listo');
+let pendiente = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (trozo) => {
+  pendiente += trozo;
+  let corte;
+  while ((corte = pendiente.indexOf('\n')) !== -1) {
+    const linea = pendiente.slice(0, corte);
+    pendiente = pendiente.slice(corte + 1);
+    recibir(linea);
+  }
+});
+`;
+
+const AYUDANTE_MUDO = String.raw`
+const { appendFileSync } = require('node:fs');
+const decir = (texto) => process.stdout.write(texto + '\n');
+const recibir = (linea) => {
+  appendFileSync(process.argv[2], linea + '\n');
+  if (linea.startsWith('asignar ')) decir('ok');
+};
+decir('listo');
+let pendiente = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (trozo) => {
+  pendiente += trozo;
+  let corte;
+  while ((corte = pendiente.indexOf('\n')) !== -1) {
+    const linea = pendiente.slice(0, corte);
+    pendiente = pendiente.slice(corte + 1);
+    recibir(linea);
+  }
+});
+`;
+
 const hayBash = (() => {
   try {
     return spawnSync('bash', ['--version'], { stdio: 'ignore', windowsHide: true }).status === 0;
@@ -182,11 +282,12 @@ test(
     const previoSin = process.env.PROCESOS_SIN_JOB;
     const previoFalla = process.env.PROCESOS_PRUEBA_FALLA_JOB;
     let dormilon = null;
+    let job = null;
     try {
       delete process.env.PROCESOS_SIN_JOB;
       delete process.env.PROCESOS_PRUEBA_FALLA_JOB;
       let avisos = 0;
-      const job = await iniciarJob({ onAviso: () => { avisos++; } });
+      job = await iniciarJob({ onAviso: () => { avisos++; } });
       assert.ok(job, 'iniciarJob devolvio null en Windows');
       assert.equal(typeof job.pid, 'number');
       assert.equal(typeof job.asignar, 'function');
@@ -212,17 +313,25 @@ test(
         if (dormilon && (await estaVivo(dormilon.pid))) await matarArbol(dormilon.pid);
       }
 
-      // PROCESOS_SIN_JOB: null y ningun guardian nuevo.
+      // PROCESOS_SIN_JOB: null y ningun guardian nuevo hijo de esta prueba.
+      // Solo se miran los hijos directos: node --test corre archivos en
+      // paralelo y otra prueba puede tener su propio ayudante vivo.
       process.env.PROCESOS_SIN_JOB = '1';
       const antes = await procesos();
       const guardianesAntes = new Set(
-        antes.filter((proceso) => /guardian\.ps1/.test(proceso.comando || '')).map((proceso) => proceso.pid),
+        antes
+          .filter((proceso) => proceso.ppid === process.pid)
+          .filter((proceso) => /guardian\.ps1/.test(proceso.comando || ''))
+          .map((proceso) => proceso.pid),
       );
       const sinJob = await iniciarJob({ onAviso: () => { avisos++; } });
       assert.equal(sinJob, null);
       const despues = await procesos();
       const nuevos = despues.filter(
-        (proceso) => /guardian\.ps1/.test(proceso.comando || '') && !guardianesAntes.has(proceso.pid),
+        (proceso) =>
+          proceso.ppid === process.pid
+          && /guardian\.ps1/.test(proceso.comando || '')
+          && !guardianesAntes.has(proceso.pid),
       );
       assert.deepEqual(nuevos.map((proceso) => proceso.pid), []);
       delete process.env.PROCESOS_SIN_JOB;
@@ -234,6 +343,10 @@ test(
       assert.equal(falla, null);
       assert.equal(avisos, 1);
     } finally {
+      if (job) {
+        await job.cerrar();
+        if (await estaVivo(job.pid)) await matarSolo(job.pid);
+      }
       if (previoSin === undefined) delete process.env.PROCESOS_SIN_JOB;
       else process.env.PROCESOS_SIN_JOB = previoSin;
       if (previoFalla === undefined) delete process.env.PROCESOS_PRUEBA_FALLA_JOB;
@@ -263,9 +376,9 @@ test(
         ],
         { env: entorno(estado, { PROCESOS_PRUEBA_SIN_OBSERVADOR: '1' }) },
       );
-      assert.equal(resultado.codigo, 0, resultado.errores);
       const pidNieto = await leerPid(arbol.archivoPid);
       vigilar(pidNieto);
+      assert.equal(resultado.codigo, 0, resultado.errores);
       await esperar(async () => !(await estaVivo(pidNieto)), {
         limiteMs: 5000,
         descripcion: `que el nieto ${pidNieto} quede muerto`,
@@ -338,9 +451,9 @@ test(
         ],
         { env: entorno(estado, { PROCESOS_PRUEBA_SIN_OBSERVADOR: '1' }) },
       );
-      assert.equal(resultado.codigo, 124, resultado.errores);
       const pidNieto = await leerPid(arbol.archivoPid);
       vigilar(pidNieto);
+      assert.equal(resultado.codigo, 124, resultado.errores);
       await esperar(async () => !(await estaVivo(pidNieto)), {
         limiteMs: 5000,
         descripcion: `que el nieto ${pidNieto} quede muerto`,
@@ -568,7 +681,7 @@ test(
   { skip: !WIN, timeout: 180000 },
   async () => {
     await conEstado(async (estado) => {
-      for (const esperado of [0, 3, 255]) {
+      for (const esperado of [0, 3, 255, 3221225477]) {
         const resultado = await ejecutarArchivo(
           CON_LIMITE,
           ['--', process.execPath, '-e', `process.exit(${esperado})`],
@@ -688,6 +801,281 @@ test(
       assert.equal(conByte.codigo, 0, conByte.errores);
       assert.equal(existsSync(marca), true);
       assert.match(conByte.fd3, /(^|\r?\n)codigo 0(\r?\n|$)/);
+    });
+  },
+);
+
+// Lee lineas de stdout de un hijo sin perder ninguna y sin esperas fijas.
+function leerLineasDe(hijo) {
+  const recibidas = [];
+  const esperadores = [];
+  let pendiente = '';
+  hijo.stdout.setEncoding('utf8');
+  hijo.stdout.on('data', (trozo) => {
+    pendiente += trozo;
+    let corte;
+    while ((corte = pendiente.indexOf('\n')) !== -1) {
+      const linea = pendiente.slice(0, corte).replace(/\r$/, '');
+      pendiente = pendiente.slice(corte + 1);
+      if (esperadores.length > 0) esperadores.shift()(linea);
+      else recibidas.push(linea);
+    }
+  });
+  return () =>
+    recibidas.length > 0
+      ? Promise.resolve(recibidas.shift())
+      : new Promise((resolver) => esperadores.push(resolver));
+}
+
+async function siguienteLinea(siguiente, { limiteMs = 5000 } = {}) {
+  let limite = null;
+  try {
+    return await Promise.race([
+      siguiente(),
+      new Promise((_, rechazar) => {
+        limite = setTimeout(
+          () => rechazar(new Error('no llego la linea del ayudante a tiempo')),
+          limiteMs,
+        );
+      }),
+    ]);
+  } finally {
+    if (limite) clearTimeout(limite);
+  }
+}
+
+test(
+  'p1b-C1: una respuesta atrasada de asignar no la toma cerrar',
+  { skip: !WIN, timeout: 60000 },
+  async () => {
+    await conEstado(async (estado) => {
+      const marca = path.join(estado, 'ok-atrasado.txt');
+      const falso = await escribirScript(estado, 'ayudante-atrasado.cjs', AYUDANTE_ATRASADO);
+      let job = null;
+      let dormilon = null;
+      try {
+        dormilon = durmiente();
+        vigilar(dormilon.pid);
+        job = await iniciarJob({ ayudante: [process.execPath, falso, marca], plazoMs: 500 });
+        assert.ok(job, 'iniciarJob devolvio null con el ayudante falso');
+        vigilar(job.pid);
+        const inicio = Date.now();
+        const asignado = await job.asignar(dormilon.pid);
+        const ms = Date.now() - inicio;
+        assert.equal(asignado, false);
+        assert.ok(ms >= 400 && ms < 1400, `asignar tardo ${ms} ms`);
+        await esperar(() => existsSync(marca), {
+          limiteMs: 5000,
+          descripcion: 'que llegue el ok atrasado del ayudante',
+        });
+        assert.deepEqual(await job.cerrar(), [11, 22]);
+      } finally {
+        if (job) {
+          await job.cerrar();
+          if (await estaVivo(job.pid)) await matarSolo(job.pid);
+        }
+        if (dormilon && (await estaVivo(dormilon.pid))) await matarArbol(dormilon.pid);
+      }
+    });
+  },
+);
+
+test(
+  'p1b-C2: asignar y cerrar a la vez se encolan y no se pisan',
+  { skip: !WIN, timeout: 60000 },
+  async () => {
+    await conEstado(async (estado) => {
+      const registro = path.join(estado, 'recibidas.txt');
+      const falso = await escribirScript(estado, 'ayudante-orden.cjs', AYUDANTE_ORDEN);
+      let job = null;
+      let dormilon = null;
+      try {
+        dormilon = durmiente();
+        vigilar(dormilon.pid);
+        job = await iniciarJob({ ayudante: [process.execPath, falso, registro], plazoMs: 500 });
+        assert.ok(job, 'iniciarJob devolvio null con el ayudante falso');
+        vigilar(job.pid);
+        const inicio = Date.now();
+        const [asignado, cerrados] = await Promise.all([job.asignar(dormilon.pid), job.cerrar()]);
+        const ms = Date.now() - inicio;
+        assert.equal(asignado, true);
+        assert.deepEqual(cerrados, [33]);
+        assert.ok(ms < 2000, `las dos peticiones tardaron ${ms} ms`);
+        const lineas = readFileSync(registro, 'utf8').trim().split(/\r?\n/);
+        assert.equal(lineas[0], `asignar ${dormilon.pid}`);
+        assert.equal(lineas[1], 'cerrar');
+      } finally {
+        if (job) {
+          await job.cerrar();
+          if (await estaVivo(job.pid)) await matarSolo(job.pid);
+        }
+        if (dormilon && (await estaVivo(dormilon.pid))) await matarArbol(dormilon.pid);
+      }
+    });
+  },
+);
+
+test(
+  'p1b-C3: cerrar recibe la ultima linea aunque el ayudante muera enseguida',
+  { skip: !WIN, timeout: 120000 },
+  async () => {
+    await conEstado(async (estado) => {
+      const falso = await escribirScript(estado, 'ayudante-sale.cjs', AYUDANTE_SALE);
+      for (let vuelta = 1; vuelta <= 20; vuelta++) {
+        let job = null;
+        try {
+          job = await iniciarJob({ ayudante: [process.execPath, falso], plazoMs: 500 });
+          assert.ok(job, `vuelta ${vuelta}: iniciarJob devolvio null`);
+          vigilar(job.pid);
+          assert.deepEqual(await job.cerrar(), [44, 55], `vuelta ${vuelta}`);
+        } finally {
+          if (job) {
+            await job.cerrar();
+            if (await estaVivo(job.pid)) await matarSolo(job.pid);
+          }
+        }
+      }
+    });
+  },
+);
+
+test(
+  'p1b-C4: cerrar sin respuesta devuelve null, mata al ayudante y es idempotente',
+  { skip: !WIN, timeout: 60000 },
+  async () => {
+    await conEstado(async (estado) => {
+      const registro = path.join(estado, 'recibidas.txt');
+      const falso = await escribirScript(estado, 'ayudante-mudo.cjs', AYUDANTE_MUDO);
+      let job = null;
+      try {
+        job = await iniciarJob({ ayudante: [process.execPath, falso, registro], plazoMs: 500 });
+        assert.ok(job, 'iniciarJob devolvio null con el ayudante falso');
+        vigilar(job.pid);
+        const inicio = Date.now();
+        const primero = await job.cerrar();
+        const ms = Date.now() - inicio;
+        assert.equal(primero, null);
+        assert.ok(ms < 1500, `cerrar tardo ${ms} ms`);
+        await esperar(async () => !(await estaVivo(job.pid)), {
+          limiteMs: 2000,
+          descripcion: 'que el ayudante falso muera tras vencer cerrar',
+        });
+        const leerRegistro = () =>
+          existsSync(registro)
+            ? readFileSync(registro, 'utf8').trim().split(/\r?\n/).filter(Boolean)
+            : [];
+        const antes = leerRegistro();
+        const inicioSegundo = Date.now();
+        assert.equal(await job.cerrar(), null);
+        const msSegundo = Date.now() - inicioSegundo;
+        assert.ok(msSegundo < 100, `la segunda llamada tardo ${msSegundo} ms`);
+        assert.equal(antes.filter((linea) => linea === 'cerrar').length, 1);
+        assert.deepEqual(leerRegistro(), antes, 'la segunda llamada escribio al ayudante');
+      } finally {
+        if (job) {
+          await job.cerrar();
+          if (await estaVivo(job.pid)) await matarSolo(job.pid);
+        }
+      }
+    });
+  },
+);
+
+test(
+  'p1b-C5: el ayudante real rechaza pids invalidos sin morir',
+  { skip: !WIN, timeout: 120000 },
+  async () => {
+    await conEstado(async (estado) => {
+      let job = null;
+      let dormilon = null;
+      let guardian = null;
+      try {
+        job = await iniciarJob();
+        assert.ok(job, 'iniciarJob devolvio null en Windows');
+        vigilar(job.pid);
+        for (const valor of [0, -3, 1.5, 'x']) {
+          assert.equal(
+            await job.asignar(valor),
+            false,
+            `asignar(${JSON.stringify(valor)}) no devolvio false`,
+          );
+        }
+        assert.equal(await estaVivo(job.pid), true, 'el ayudante murio con los valores invalidos');
+        dormilon = durmiente();
+        vigilar(dormilon.pid);
+        assert.equal(await job.asignar(dormilon.pid), true);
+
+        const ruta = path.join(RAIZ, 'lib', 'guardian.ps1');
+        guardian = spawn(
+          'powershell.exe',
+          ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', ruta],
+          { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true },
+        );
+        vigilar(guardian.pid);
+        const siguiente = leerLineasDe(guardian);
+        assert.equal(await siguienteLinea(siguiente, { limiteMs: 30000 }), 'listo');
+        guardian.stdin.write('asignar abc\n');
+        assert.equal(await siguienteLinea(siguiente), 'error 87');
+        assert.equal(await estaVivo(guardian.pid), true, 'el ayudante murio con el pid invalido');
+        guardian.stdin.write('cerrar\n');
+        assert.match(await siguienteLinea(siguiente), /^cerrados/);
+      } finally {
+        if (dormilon && (await estaVivo(dormilon.pid))) await matarArbol(dormilon.pid);
+        if (job) {
+          await job.cerrar();
+          if (await estaVivo(job.pid)) await matarSolo(job.pid);
+        }
+        if (guardian && (await estaVivo(guardian.pid))) await matarSolo(guardian.pid);
+      }
+    });
+  },
+);
+
+test(
+  'p1b-C6: con-limite no deja temporizadores si finalizar entra durante la asignacion',
+  { skip: !WIN, timeout: 60000 },
+  async () => {
+    await conEstado(async (estado) => {
+      const comando = await escribirScript(estado, 'duerme.mjs', ESCRIBE_PID_DUERME);
+      const archivoPid = path.join(estado, 'comando.pid');
+      const { hijo, salida, cerrado } = lanzar(
+        CON_LIMITE,
+        ['--', process.execPath, comando, archivoPid],
+        entorno(estado, {
+          PROCESOS_PRUEBA_SIN_OBSERVADOR: '1',
+          PROCESOS_PRUEBA_ESPERA_ASIGNAR_MS: '3000',
+          PROCESOS_POLL_MS: '200',
+        }),
+      );
+      vigilar(hijo.pid);
+      let lanzador = null;
+      try {
+        lanzador = await esperarHijo(hijo.pid, /lanzador\.mjs/, 'que aparezca el lanzador');
+        vigilar(lanzador.pid);
+        const inicio = Date.now();
+        assert.equal(await matarSolo(lanzador.pid), true);
+        await esperarCierre(cerrado, {
+          limiteMs: 20000,
+          descripcion: 'que con-limite termine tras matar al lanzador',
+        });
+        const ms = Date.now() - inicio;
+        assert.ok(
+          ms < 2500,
+          `con-limite tardo ${ms} ms desde la muerte del lanzador: ${salida.errores}`,
+        );
+        // Criterio: 1 s despues de que sale, no queda ningun registro.
+        await dormir(1000);
+        const registros = (await fsp.readdir(estado)).filter((nombre) =>
+          /^\d+-\d+\.json$/.test(nombre),
+        );
+        assert.deepEqual(registros, []);
+      } finally {
+        if (await estaVivo(hijo.pid)) await matarArbol(hijo.pid);
+        if (existsSync(archivoPid)) {
+          const pid = Number(readFileSync(archivoPid, 'utf8').trim());
+          if (Number.isInteger(pid) && pid > 0 && (await estaVivo(pid))) await matarArbol(pid);
+        }
+      }
     });
   },
 );

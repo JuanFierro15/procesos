@@ -81,11 +81,17 @@ test(
           }),
         },
       );
+      // Se lee y se vigila al nieto antes de la asercion del codigo: si esa
+      // asercion falla, el finally lo mata igual.
+      await esperar(
+        () => existsSync(archivoPid) && readFileSync(archivoPid, 'utf8').trim() !== '',
+        { limiteMs: 20000 },
+      );
+      const pidNieto = Number(readFileSync(archivoPid, 'utf8').trim());
+      vigilar(pidNieto);
       // Con el modo sin job con-limite sale 0 igual que con job.
       assert.equal(resultado.codigo, 0, resultado.errores);
       assert.ok(existsSync(archivoPid), 'el nieto nunca escribio su pid');
-      const pidNieto = Number(readFileSync(archivoPid, 'utf8').trim());
-      vigilar(pidNieto);
       // Aqui esta el problema: 5 s despues el nieto sigue vivo, porque el
       // observador estaba apagado y no hay job. Con job no ocurre (ver C2).
       await new Promise((r) => setTimeout(r, 5000));
@@ -140,6 +146,10 @@ test(
       assert.equal(cerradoMuerto, null, 'cerrar con ayudante muerto devolvio algo');
     } finally {
       if (dormilon && (await estaVivo(dormilon.pid))) await matarArbol(dormilon.pid);
+      if (job && (await estaVivo(job.pid))) {
+        await job.cerrar();
+        if (await estaVivo(job.pid)) await matarSolo(job.pid);
+      }
       await limpiarVigilados();
       if (previoSin === undefined) delete process.env.PROCESOS_SIN_JOB;
       else process.env.PROCESOS_SIN_JOB = previoSin;

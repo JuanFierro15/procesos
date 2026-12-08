@@ -47,7 +47,12 @@ public static class Guardian {
     string linea;
     while ((linea = Console.In.ReadLine()) != null) {
       if (linea.StartsWith("asignar ")) {
-        IntPtr p = OpenProcess(0x0101, false, int.Parse(linea.Substring(8))); // SET_QUOTA | TERMINATE
+        int pid;
+        if (!int.TryParse(linea.Substring(8), out pid)) {
+          Decir("error 87"); // ERROR_INVALID_PARAMETER: no se cae el ayudante
+          continue;
+        }
+        IntPtr p = OpenProcess(0x0101, false, pid); // SET_QUOTA | TERMINATE
         if (p != IntPtr.Zero && AssignProcessToJobObject(job, p)) Decir("ok");
         else Decir("error " + Marshal.GetLastWin32Error());
         if (p != IntPtr.Zero) CloseHandle(p);

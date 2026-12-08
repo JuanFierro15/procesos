@@ -295,8 +295,14 @@ async function main() {
           );
         }
 
-        // Si mataron o vencieron al comando, cerrar su arbol.
-        if (motivo !== 'normal' && hijo) {
+        // Si mataron o vencieron al comando, cerrar su arbol. Nunca un PID que
+        // ya termino: Windows puede haberlo reusado apenas salio.
+        if (
+          motivo !== 'normal' &&
+          hijo &&
+          hijo.exitCode === null &&
+          hijo.signalCode === null
+        ) {
           if (falloLista) {
             // Sin lista no se puede confirmar el inicio, pero Node mantiene
             // reservado el PID del hijo mientras no lo recoja: es seguro.
@@ -439,7 +445,7 @@ async function main() {
   archivo = path.join(estado, nombreRegistro(process.pid, inicioPropio));
 
   try {
-    await escribirAhora();
+    await encolarEscritura();
   } catch (error) {
     avisar(`no se pudo escribir el registro: ${error.message}`);
   }
@@ -516,6 +522,12 @@ async function main() {
       let final = codigo === null ? 1 : codigo;
       if (job) {
         const informado = await esperarCodigoInformado(1000);
+        if (fase !== 'corriendo') {
+          // finalizar ya entro mientras se esperaba el codigo: solo se anota,
+          // sin avisar nada.
+          if (codigoHijo === null) codigoHijo = informado ? codigoComando : final;
+          return;
+        }
         if (informado) {
           final = codigoComando;
         } else {
@@ -548,6 +560,21 @@ async function main() {
     encolarEscritura();
   }
 
+  // Registro periodico y limite de tiempo: se crean en el mismo tramo sincrono
+  // del spawn, antes de cualquier await. Si finalizar entra durante la espera
+  // de la asignacion (o porque el spawn fallo), ya los encuentra y los limpia.
+  // Nada nuevo se crea despues de un await.
+  intervaloRegistro = setInterval(() => {
+    encolarEscritura();
+  }, pollMs);
+
+  if (config.minutos) {
+    const restante = Math.max(0, inicioLanzamiento + config.minutos * 60000 - Date.now());
+    temporizador = setTimeout(() => {
+      if (fase === 'corriendo') finalizar('tiempo');
+    }, restante);
+  }
+
   if (job && hijo && fase === 'corriendo') {
     const esperaAsignar = Number(process.env.PROCESOS_PRUEBA_ESPERA_ASIGNAR_MS);
     if (Number.isFinite(esperaAsignar) && esperaAsignar > 0) {
@@ -576,17 +603,6 @@ async function main() {
     }
   } else if (!hijo && fase === 'corriendo') {
     finalizar('normal');
-  }
-
-  intervaloRegistro = setInterval(() => {
-    encolarEscritura();
-  }, pollMs);
-
-  if (config.minutos) {
-    const restante = Math.max(0, inicioLanzamiento + config.minutos * 60000 - Date.now());
-    temporizador = setTimeout(() => {
-      if (fase === 'corriendo') finalizar('tiempo');
-    }, restante);
   }
 }
 
