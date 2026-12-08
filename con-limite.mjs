@@ -6,6 +6,7 @@
 import { spawn } from 'node:child_process';
 import { createWriteStream } from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   armarArbol,
   borrarRegistro,
@@ -13,6 +14,7 @@ import {
   cerrarProceso,
   escribirRegistro,
   esperarQueMueran,
+  iniciarJob,
   iniciarObservador,
   intervaloPollMs,
   listarProcesos,
@@ -22,6 +24,8 @@ import {
 
 const USO =
   'uso: node con-limite.mjs [--minutos <n>] [--log <archivo>] [--etiqueta <texto>] -- <comando> [args...]';
+
+const LANZADOR = fileURLToPath(new URL('./lib/lanzador.mjs', import.meta.url));
 
 function leerArgumentos(argv) {
   let minutos = null;
@@ -102,41 +106,14 @@ async function main() {
   let intervaloRegistro = null;
   let promesaEscritura = Promise.resolve();
   let provisional = null;
-
-  const observador = iniciarObservador({
-    intervaloMs: pollMs,
-    onLista(lista) {
-      for (const proceso of lista) {
-        const clave = `${proceso.pid}|${proceso.inicioMs}`;
-        if (!observados.has(clave)) observados.set(clave, proceso);
-        if (
-          hijo !== null &&
-          proceso.pid === hijo.pid &&
-          inicioLanzamiento !== null &&
-          proceso.inicioMs >= inicioLanzamiento - 2000 &&
-          (raiz === null || raiz.inicioMs !== proceso.inicioMs)
-        ) {
-          raiz = { pid: proceso.pid, inicioMs: proceso.inicioMs };
-          encolarEscritura();
-        }
-      }
-    },
-    onAviso(error) {
-      avisar(`observador: ${error.message}`);
-    },
-  });
-
-  // Identidad propia (PID + hora de inicio) para el registro.
+  let job = null;
+  let codigoComando = null;
+  let esperaCodigo = null;
+  let cerrados = 0;
+  let falloLista = false;
+  let archivo = null;
   let inicioPropio = Date.now();
-  try {
-    const procesos = await listarProcesos();
-    const propio = procesos.find((proceso) => proceso.pid === process.pid);
-    if (propio) inicioPropio = propio.inicioMs;
-  } catch (error) {
-    avisar(`no se pudo listar procesos al arrancar: ${error.message}`);
-  }
-
-  const archivo = path.join(estado, nombreRegistro(process.pid, inicioPropio));
+  let observador = null;
 
   const esRaizRegistrada = (proceso) =>
     Boolean(raiz) && proceso.pid === raiz.pid && mismoInicio(proceso.inicioMs, raiz.inicioMs);
@@ -172,40 +149,6 @@ async function main() {
       .catch((error) => avisar(`no se pudo escribir el registro: ${error.message}`));
     return promesaEscritura;
   };
-
-  try {
-    await escribirAhora();
-  } catch (error) {
-    avisar(`no se pudo escribir el registro: ${error.message}`);
-  }
-
-  const opcionesHijo = { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true };
-  inicioLanzamiento = Date.now();
-  try {
-    if (config.comandoArgs.length === 1) {
-      hijo = spawn(config.comandoArgs[0], { ...opcionesHijo, shell: true });
-    } else {
-      hijo = spawn(config.comandoArgs[0], config.comandoArgs.slice(1), opcionesHijo);
-    }
-  } catch (error) {
-    avisar(`no se pudo lanzar el comando: ${error.message}`);
-    codigoHijo = 127;
-  }
-
-  // Raiz provisional: el comando pudo terminar antes de la primera observacion.
-  // Con esto sus hijos se reconocen y se cierran igual.
-  if (hijo && Number.isInteger(hijo.pid) && hijo.pid > 0) {
-    raiz = { pid: hijo.pid, inicioMs: inicioLanzamiento };
-    provisional = {
-      pid: hijo.pid,
-      ppid: process.pid,
-      nombre: path.basename(config.comandoArgs[0]),
-      comando: comandoTexto,
-      inicioMs: inicioLanzamiento,
-    };
-    observados.set(`${provisional.pid}|${provisional.inicioMs}`, provisional);
-    encolarEscritura();
-  }
 
   const destinoSalida = flujoLog || process.stdout;
   const destinoErrores = flujoLog || process.stderr;
@@ -265,13 +208,11 @@ async function main() {
     }
   };
 
-  let cerrados = 0;
-  let falloLista = false;
-
   const salir = (codigo) => {
     process.exitCode = codigo;
     if (hijo) {
-      for (const flujo of [hijo.stdout, hijo.stderr]) {
+      const flujos = [hijo.stdout, hijo.stderr, hijo.stdio ? hijo.stdio[3] : null];
+      for (const flujo of flujos) {
         if (flujo && !flujo.destroyed) {
           try {
             flujo.destroy();
@@ -284,6 +225,43 @@ async function main() {
     const limite = setTimeout(() => process.exit(codigo), 3000);
     if (limite.unref) limite.unref();
   };
+
+  const procesarLineaFd = (linea) => {
+    if (linea.startsWith('error ')) {
+      avisar(`error del comando: ${linea.slice('error '.length)}`);
+      return;
+    }
+    if (linea.startsWith('codigo ')) {
+      const numero = Number(linea.slice('codigo '.length).trim());
+      if (!Number.isInteger(numero) || numero < 0) return;
+      codigoComando = numero;
+      if (esperaCodigo) {
+        const resolver = esperaCodigo;
+        esperaCodigo = null;
+        resolver();
+      }
+    }
+  };
+
+  // Espera hasta ms el "codigo <n>" del fd 3. Devuelve true si llego.
+  const esperarCodigoInformado = (ms) =>
+    new Promise((resolver) => {
+      if (codigoComando !== null) {
+        resolver(true);
+        return;
+      }
+      let resuelto = false;
+      let limite = null;
+      const terminar = () => {
+        if (resuelto) return;
+        resuelto = true;
+        if (limite) clearTimeout(limite);
+        if (esperaCodigo === terminar) esperaCodigo = null;
+        resolver(codigoComando !== null);
+      };
+      esperaCodigo = terminar;
+      limite = setTimeout(terminar, ms);
+    });
 
   const finalizar = (motivo) => {
     if (fase !== 'corriendo') return promesaFinal;
@@ -300,7 +278,7 @@ async function main() {
       try {
         if (temporizador) clearTimeout(temporizador);
         if (intervaloRegistro) clearInterval(intervaloRegistro);
-        observador.detener();
+        if (observador) observador.detener();
         try {
           await promesaEscritura;
         } catch {
@@ -364,7 +342,15 @@ async function main() {
           await esperarQueMueran(cerradosAhora, { limiteMs: 4000 });
         }
 
-        if (!falloLista) {
+        // El job cierra lo que el observador no alcanzo a ver, tambien si fallo
+        // la lista. Devuelve los PID que seguian vivos.
+        if (job) {
+          const quedaban = await job.cerrar();
+          if (quedaban === null) avisar('el job no respondio al cerrar');
+          else cerrados += quedaban.length;
+        }
+
+        if (!falloLista && archivo) {
           try {
             await borrarRegistro(archivo);
           } catch (error) {
@@ -390,7 +376,7 @@ async function main() {
         salir(codigo);
       } catch (error) {
         avisar(`error al terminar: ${error.message}`);
-        if (!falloLista) {
+        if (!falloLista && archivo) {
           try {
             await borrarRegistro(archivo);
           } catch {
@@ -404,16 +390,140 @@ async function main() {
     return promesaFinal;
   };
 
-  intervaloRegistro = setInterval(() => {
-    encolarEscritura();
-  }, pollMs);
+  // Las senales se registran antes de esperar al ayudante del job: ese arranque
+  // puede tardar varios segundos y una senal en esa ventana debe cerrar todo.
+  const senales = ['SIGINT', 'SIGTERM', 'SIGHUP'];
+  if (process.platform === 'win32') senales.push('SIGBREAK');
+  for (const senal of senales) {
+    process.on(senal, () => {
+      if (fase === 'corriendo') finalizar('senal');
+    });
+  }
 
+  observador =
+    process.env.PROCESOS_PRUEBA_SIN_OBSERVADOR === '1'
+      ? { detener() {} }
+      : iniciarObservador({
+          intervaloMs: pollMs,
+          onLista(lista) {
+            for (const proceso of lista) {
+              const clave = `${proceso.pid}|${proceso.inicioMs}`;
+              if (!observados.has(clave)) observados.set(clave, proceso);
+              if (
+                hijo !== null &&
+                proceso.pid === hijo.pid &&
+                inicioLanzamiento !== null &&
+                proceso.inicioMs >= inicioLanzamiento - 2000 &&
+                (raiz === null || raiz.inicioMs !== proceso.inicioMs)
+              ) {
+                raiz = { pid: proceso.pid, inicioMs: proceso.inicioMs };
+                encolarEscritura();
+              }
+            }
+          },
+          onAviso(error) {
+            avisar(`observador: ${error.message}`);
+          },
+        });
+
+  // Identidad propia (PID + hora de inicio) para el registro.
+  try {
+    const procesos = await listarProcesos();
+    const propio = procesos.find((proceso) => proceso.pid === process.pid);
+    if (propio) inicioPropio = propio.inicioMs;
+  } catch (error) {
+    avisar(`no se pudo listar procesos al arrancar: ${error.message}`);
+  }
+  if (fase !== 'corriendo') return promesaFinal;
+
+  archivo = path.join(estado, nombreRegistro(process.pid, inicioPropio));
+
+  try {
+    await escribirAhora();
+  } catch (error) {
+    avisar(`no se pudo escribir el registro: ${error.message}`);
+  }
+  if (fase !== 'corriendo') return promesaFinal;
+
+  // El ayudante sostiene el Job Object. Si no hay job se sigue como siempre,
+  // con el observador y el registro.
+  job = await iniciarJob({
+    onAviso() {
+      avisar('job no disponible: se sigue solo con el observador');
+    },
+  });
+
+  if (fase !== 'corriendo') {
+    // Llego una senal mientras se esperaba al ayudante: no se lanza el comando.
+    if (job) await job.cerrar();
+    return promesaFinal;
+  }
+
+  const opcionesHijo = {
+    stdio: job ? ['pipe', 'pipe', 'pipe', 'pipe'] : ['ignore', 'pipe', 'pipe'],
+    windowsHide: true,
+  };
+  inicioLanzamiento = Date.now();
+  try {
+    if (job) {
+      hijo = spawn(process.execPath, [LANZADOR, ...config.comandoArgs], opcionesHijo);
+    } else if (config.comandoArgs.length === 1) {
+      hijo = spawn(config.comandoArgs[0], { ...opcionesHijo, shell: true });
+    } else {
+      hijo = spawn(config.comandoArgs[0], config.comandoArgs.slice(1), opcionesHijo);
+    }
+  } catch (error) {
+    avisar(`no se pudo lanzar el comando: ${error.message}`);
+    codigoHijo = 127;
+  }
+
+  // Enganchar todo justo despues del spawn: si el lanzador muere mientras se
+  // espera la asignacion, el exit no se puede perder.
   if (hijo) {
+    if (hijo.stdin) {
+      hijo.stdin.on('error', () => {
+        // El lanzador murio antes de soltarlo: lo informa su exit.
+      });
+    }
     hijo.stdout.pipe(destinoSalida, { end: false });
     hijo.stderr.pipe(destinoErrores, { end: false });
 
-    hijo.on('exit', (codigo) => {
-      codigoHijo = codigo === null ? 1 : codigo;
+    const flujoFd = hijo.stdio ? hijo.stdio[3] : null;
+    if (flujoFd) {
+      let pendienteFd = '';
+      flujoFd.setEncoding('utf8');
+      flujoFd.on('error', () => {
+        // El lanzador ya no esta.
+      });
+      flujoFd.on('data', (trozo) => {
+        pendienteFd += trozo;
+        let corte;
+        while ((corte = pendienteFd.indexOf('\n')) !== -1) {
+          const linea = pendienteFd.slice(0, corte).replace(/\r$/, '');
+          pendienteFd = pendienteFd.slice(corte + 1);
+          procesarLineaFd(linea);
+        }
+      });
+    }
+
+    hijo.on('exit', async (codigo) => {
+      // Fuera de la corrida solo se anota el codigo: finalizar lo usa para no
+      // cerrar un PID que ya termino (y que Windows puede reusar).
+      if (fase !== 'corriendo') {
+        if (codigoHijo === null) codigoHijo = codigo === null ? 1 : codigo;
+        return;
+      }
+      let final = codigo === null ? 1 : codigo;
+      if (job) {
+        const informado = await esperarCodigoInformado(1000);
+        if (informado) {
+          final = codigoComando;
+        } else {
+          avisar('el comando termino sin informar su codigo (job cerrado desde fuera)');
+          if (final === 0) final = 1;
+        }
+      }
+      codigoHijo = final;
       if (fase === 'corriendo') finalizar('normal');
     });
     hijo.on('error', (error) => {
@@ -421,22 +531,62 @@ async function main() {
       if (codigoHijo === null) codigoHijo = 127;
       if (fase === 'corriendo') finalizar('normal');
     });
-  } else if (fase === 'corriendo') {
+  }
+
+  // Raiz provisional: el comando pudo terminar antes de la primera observacion.
+  // Con esto sus hijos se reconocen y se cierran igual.
+  if (hijo && Number.isInteger(hijo.pid) && hijo.pid > 0) {
+    raiz = { pid: hijo.pid, inicioMs: inicioLanzamiento };
+    provisional = {
+      pid: hijo.pid,
+      ppid: process.pid,
+      nombre: path.basename(config.comandoArgs[0]),
+      comando: comandoTexto,
+      inicioMs: inicioLanzamiento,
+    };
+    observados.set(`${provisional.pid}|${provisional.inicioMs}`, provisional);
+    encolarEscritura();
+  }
+
+  if (job && hijo && fase === 'corriendo') {
+    const esperaAsignar = Number(process.env.PROCESOS_PRUEBA_ESPERA_ASIGNAR_MS);
+    if (Number.isFinite(esperaAsignar) && esperaAsignar > 0) {
+      await new Promise((resolver) => {
+        const limite = setTimeout(resolver, esperaAsignar);
+        if (limite.unref) limite.unref();
+      });
+    }
+    if (fase === 'corriendo') {
+      const asignado = await job.asignar(hijo.pid);
+      if (!asignado) {
+        const respuesta = job.respuestaAsignacion || 'sin respuesta';
+        avisar(`no se pudo asignar el comando al job: ${respuesta}`);
+      }
+    }
+  }
+
+  // Solo se suelta al lanzador si sigue la corrida: si hubo una senal mientras
+  // se esperaba, el comando no debe arrancar.
+  if (fase === 'corriendo' && hijo && hijo.stdin) {
+    try {
+      hijo.stdin.write('x');
+      hijo.stdin.end();
+    } catch {
+      // El lanzador ya no esta.
+    }
+  } else if (!hijo && fase === 'corriendo') {
     finalizar('normal');
   }
 
+  intervaloRegistro = setInterval(() => {
+    encolarEscritura();
+  }, pollMs);
+
   if (config.minutos) {
+    const restante = Math.max(0, inicioLanzamiento + config.minutos * 60000 - Date.now());
     temporizador = setTimeout(() => {
       if (fase === 'corriendo') finalizar('tiempo');
-    }, config.minutos * 60000);
-  }
-
-  const senales = ['SIGINT', 'SIGTERM', 'SIGHUP'];
-  if (process.platform === 'win32') senales.push('SIGBREAK');
-  for (const senal of senales) {
-    process.on(senal, () => {
-      if (fase === 'corriendo') finalizar('senal');
-    });
+    }, restante);
   }
 }
 
