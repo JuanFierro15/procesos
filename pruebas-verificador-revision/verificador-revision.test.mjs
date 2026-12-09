@@ -1,4 +1,4 @@
-// Pruebas del verificador del bloque o4d-revision-carbon (C1 a C7).
+// Pruebas del verificador del bloque o4d (revision del PR) (C1 a C7).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { promises as fsp } from 'node:fs';

@@ -1,4 +1,4 @@
-// Verificacion independiente del bloque p1b-revision-carbon: intenta romper el
+// Verificacion independiente del bloque p1b (revision del PR): intenta romper el
 // protocolo del ayudante (C1 a C7 de criterios.md) con ayudantes falsos propios.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -466,7 +466,7 @@ test(
     await conEstado(async (estado) => {
       const comando = await escribirScript(
         estado,
-        'duerme.mjs',
+        'duerme.cjs',
         String.raw`
 const { writeFileSync } = require('node:fs');
 writeFileSync(process.argv[2], String(process.pid));
