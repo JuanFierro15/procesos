@@ -256,7 +256,7 @@ test(
       const { hijo, salida, cerrado } = lanzar(
         CON_LIMITE,
         ['--', process.execPath, lanza, nieto],
-        entorno(estado),
+        entorno(estado, { PROCESOS_SIN_JOB: '1' }),
       );
       let pidComando = null;
       let pidNieto = null;

@@ -35,6 +35,13 @@ node con-limite.mjs [--minutos <n>] [--log <archivo>] [--etiqueta <texto>] -- <c
 
 - Con un solo argumento despues de `--` corre el comando en la shell del sistema
   (`cmd.exe` en Windows, `/bin/sh` en otros). Con varios, lo lanza sin shell.
+- En Windows, el comando corre dentro de un Job Object con `KILL_ON_JOB_CLOSE` y
+  sin `BREAKAWAY_OK`: todo lo que nazca de el queda en el job, aunque el
+  intermediario que lo lanzo muera enseguida, y al cerrar el job Windows lo
+  cierra. Un ayudante de PowerShell (`lib/guardian.ps1`) sostiene el job y
+  `lib/lanzador.mjs` lanza el comando recien cuando ya esta asignado; si
+  `con-limite` muere de golpe, el ayudante cae con el y Windows cierra el job.
+  El observador y el registro siguen siendo el respaldo cuando no hay job.
 - Sin shell, Windows no lanza un `.cmd` ni un `.bat`. Los comandos que instala
   npm (`codegraph`, `npx`, `npm`) son `.cmd`, y fallan con
   `spawn <nombre> ENOENT`. Para esos, pasar el comando entero como un solo
@@ -109,15 +116,37 @@ llevan mas de `PROCESOS_EDAD_NAVEGADOR_MIN` minutos vivos.
   un minimo de 50 ms en Windows y de 100 ms en los demas sistemas.
 - `PROCESOS_EDAD_NAVEGADOR_MIN`: edad minima en minutos para considerar
   huerfano a un navegador headless. Por defecto 10.
+- `PROCESOS_SIN_JOB`: si vale `1`, no se usa el Job Object aunque sea Windows;
+  queda el observador y el registro como respaldo.
 - `PROCESOS_PRUEBA_FALLA_LISTA`: solo para pruebas. Si vale `1`, la lista final
   de procesos de `con-limite` falla de forma simulada (el observador no se
   afecta), el registro queda para `huerfanos.mjs` y se avisa por los errores.
+- `PROCESOS_PRUEBA_SIN_OBSERVADOR`: solo para pruebas. Si vale `1`,
+  `con-limite` no arranca el observador, para que una prueba del job no pase
+  porque el observador alcanzo a ver al intermediario.
+- `PROCESOS_PRUEBA_FALLA_JOB`: solo para pruebas. Si vale `1`, el ayudante del
+  job se lanza con la ruta de un `.ps1` que no existe, para probar el camino de
+  un ayudante que no arranca.
+- `PROCESOS_PRUEBA_ESPERA_ASIGNAR_MS`: solo para pruebas. Espera esa cantidad de
+  milisegundos antes de asignar el comando al job.
 
 ## Limites conocidos
 
-- Un intermediario que vive menos que `PROCESOS_POLL_MS` y deja hijos vivos no
-  se ve, asi que sus hijos no se reconocen como descendientes. La excepcion es
-  el comando lanzado, que se reconoce desde el inicio y queda en el registro.
+- En Linux, macOS y el modo sin job, un intermediario que vive menos que
+  `PROCESOS_POLL_MS` y deja hijos vivos no se ve, asi que sus hijos no se
+  reconocen como descendientes. La excepcion es el comando lanzado, que se
+  reconoce desde el inicio y queda en el registro. En Windows con job no pasa:
+  todo lo que nace dentro del job queda en el job.
+- En Windows, lo que no nace del arbol del comando escapa al job: procesos
+  creados por WMI, tareas programadas y servicios.
+- Un programa que pide `CREATE_BREAKAWAY_FROM_JOB` sin consultar antes el job
+  falla con el error 5.
+- Los demonios que antes a veces sobrevivian (Gradle, adb) ahora se cierran
+  siempre.
+- Si el ayudante del job muere (antivirus, alguien lo mata), el comando muere
+  con el y `con-limite` lo informa como fallo.
+- El job suma unos 80 MB de memoria y entre 0,4 y 1 s mas por corrida en
+  Windows.
 - En Windows, las senales llegan solo con Ctrl+C o al cerrarse la consola. Si a
   `con-limite` lo matan de golpe, su registro queda para `huerfanos.mjs`.
 - En Linux y macOS, `ps` da la hora de inicio con precision de segundos: un hijo

@@ -2,6 +2,7 @@
 
 import { spawn } from 'node:child_process';
 import { promises as fsp } from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -112,6 +113,86 @@ export function matarSolo(pid) {
     } catch {
       resolver(false);
     }
+  });
+}
+
+// Mata un proceso con su arbol (taskkill /T /F en Windows).
+export function matarArbol(pid) {
+  return new Promise((resolver) => {
+    if (process.platform === 'win32') {
+      const hijo = spawn('taskkill.exe', ['/PID', String(pid), '/T', '/F'], {
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+      hijo.on('error', () => resolver(false));
+      hijo.on('close', (codigo) => resolver(codigo === 0));
+      return;
+    }
+    try {
+      process.kill(pid, 'SIGKILL');
+      resolver(true);
+    } catch {
+      resolver(false);
+    }
+  });
+}
+
+// Espera el codigo de cierre de un proceso y falla si no llega dentro del limite.
+export async function esperarCierre(
+  cerrado,
+  { limiteMs = 30000, descripcion = 'que el proceso termine' } = {},
+) {
+  let limite = null;
+  try {
+    return await Promise.race([
+      cerrado,
+      new Promise((_, rechazar) => {
+        limite = setTimeout(
+          () => rechazar(new Error(`se agoto el tiempo esperando ${descripcion}`)),
+          limiteMs,
+        );
+      }),
+    ]);
+  } finally {
+    if (limite) clearTimeout(limite);
+  }
+}
+
+// Primer proceso cuyo comando coincide con el patron; opcionalmente, hijo de ppid.
+export async function buscarPidConComando(patron, { ppid = null } = {}) {
+  const lista = await listarProcesos();
+  return (
+    lista.find(
+      (proceso) =>
+        (ppid === null || proceso.ppid === ppid) && patron.test(proceso.comando || ''),
+    ) || null
+  );
+}
+
+export function puertoLibre() {
+  return new Promise((resolver, rechazar) => {
+    const servidor = net.createServer();
+    servidor.on('error', rechazar);
+    servidor.listen(0, '127.0.0.1', () => {
+      const { port } = servidor.address();
+      servidor.close(() => resolver(port));
+    });
+  });
+}
+
+export function puertoResponde(puerto, { limiteMs = 500 } = {}) {
+  return new Promise((resolver) => {
+    const socket = net.connect({ port: puerto, host: '127.0.0.1' });
+    let resuelto = false;
+    const terminar = (valor) => {
+      if (resuelto) return;
+      resuelto = true;
+      socket.destroy();
+      resolver(valor);
+    };
+    socket.setTimeout(limiteMs, () => terminar(false));
+    socket.on('connect', () => terminar(true));
+    socket.on('error', () => terminar(false));
   });
 }
 
