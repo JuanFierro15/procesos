@@ -12,7 +12,7 @@ close a process on Windows, its children stay alive. For example, `timeout`
 from Git Bash kills `claude.exe` but not the test suite it started.
 
 `con-limite.mjs` launches a command, records its process tree and, at the end
-(normally, by timeout or by a signal), closes everything left alive from that
+(on normal exit, on timeout or on a signal), closes everything left alive from that
 tree. `huerfanos.mjs` finds what is still alive from `con-limite` runs that
 died abruptly, plus abandoned headless browsers, and lists or closes them.
 
@@ -43,10 +43,10 @@ Esta herramienta registra lo que lanza y cierra solo eso:
 
 ## Instalación
 
-Clona el repositorio:
+Clona el repositorio (en esa ruta lo busca la skill `ciclo-verificado`; si no la usas, puede ir en cualquier carpeta):
 
 ```
-git clone https://github.com/JuanFierro15/procesos.git
+git clone https://github.com/JuanFierro15/procesos.git "$HOME/.claude/herramientas/procesos"
 ```
 
 Necesitas Node.js (probado con la versión 24). No hay dependencias que
@@ -109,7 +109,7 @@ en Windows, `SIGKILL` en los demás.
 ```
 node huerfanos.mjs            # lista
 node huerfanos.mjs --cerrar   # cierra y borra los registros abandonados
-node huerfanos.mjs --resumen  # una linea, para avisos
+node huerfanos.mjs --resumen  # una línea, para avisos
 ```
 
 - `huerfanos.mjs` lee los registros de `<estado>`, consulta la lista de procesos
