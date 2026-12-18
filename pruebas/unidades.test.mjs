@@ -844,3 +844,23 @@ test('cerrarArbolPosix ignora procesos con pid o ppid invalidos en la lista', as
   assert.equal(resultado, true);
   assert.deepEqual(muertos, [100]);
 });
+
+test('cerrarArbolPosix no entra al subarbol de process.pid', async () => {
+  const lista = [
+    proceso(100, 1, 1000),
+    proceso(process.pid, 100, 1100),
+    proceso(300, process.pid, 1200),
+    proceso(101, 100, 1300),
+  ];
+  const muertos = [];
+  const resultado = await cerrarArbolPosix(100, {
+    listar: async () => lista,
+    matar: (p) => {
+      muertos.push(p);
+    },
+  });
+  assert.equal(resultado, true);
+  assert.deepEqual(muertos, [100, 101]);
+  assert.equal(muertos.includes(process.pid), false);
+  assert.equal(muertos.includes(300), false);
+});
