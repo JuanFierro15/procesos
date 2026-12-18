@@ -240,14 +240,14 @@ test('C7: el README describe el sondeo, la variable de prueba y los limites', as
   const texto = await fsp.readFile(path.join(RAIZ, 'README.md'), 'utf8');
   // C7a: el sondeo de procesos.
   assert.match(texto, /min\(PROCESOS_POLL_MS, 250\)/);
-  assert.match(texto, /minimo de 50 ms en Windows y de 100 ms en los demas sistemas/);
+  assert.match(texto, /mínimo de 50 ms en Windows y de 100 ms en los demás sistemas/);
   assert.match(texto, /se reescribe el registro/);
-  assert.match(texto, /No controla la\s+observacion de procesos/);
+  assert.match(texto, /No controla la\s+observación de procesos/);
   // C7b: la variable solo para pruebas.
   assert.match(texto, /PROCESOS_PRUEBA_FALLA_LISTA.*solo para pruebas/s);
   // C7c: Windows 11 y los tres limites de Linux y macOS.
   assert.match(texto, /Probada en Windows 11/);
-  assert.match(texto, /precision de segundos/);
+  assert.match(texto, /precisión de segundos/);
   assert.match(texto, /ruta de un navegador tiene espacios/);
-  assert.match(texto, /cierra cada proceso registrado, no su subarbol/);
+  assert.match(texto, /cierra cada proceso registrado, no su subárbol/);
 });
