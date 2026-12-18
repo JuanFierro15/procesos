@@ -178,13 +178,14 @@ llevan más de `PROCESOS_EDAD_NAVEGADOR_MIN` minutos vivos.
   Windows.
 - En Windows, las señales llegan solo con Ctrl+C o al cerrarse la consola. Si a
   `con-limite` lo matan de golpe, su registro queda para `huerfanos.mjs`.
-- En Linux y macOS, `ps` da la hora de inicio con precisión de segundos: un hijo
-  que nace en el mismo segundo que el comando puede no reconocerse si el comando
-  muere antes de la primera observación.
-- En macOS, si la ruta de un navegador tiene espacios, su nombre no se reconoce
-  como navegador headless.
-- En Linux y macOS, `huerfanos.mjs --cerrar`
-  cierra cada proceso registrado, no su subárbol.
+- En Linux y macOS, un proceso que tiene el PID del comando y nació hasta 1 s
+  antes que él se toma por el comando (la tolerancia que compensa la precisión
+  de `ps`).
+- En Linux y macOS, al cerrar un proceso se cierra su subárbol según una lista
+  tomada justo antes: un hijo que nace después de la lista no se alcanza.
+- En macOS se reconocen como navegador headless `Google Chrome`,
+  `Google Chrome for Testing`, `Microsoft Edge` y `Chromium`; otro navegador
+  con otro nombre no se reconoce.
 - La falla de la lista de procesos solo se prueba de forma simulada, con
   `PROCESOS_PRUEBA_FALLA_LISTA`.
 

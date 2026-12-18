@@ -4,13 +4,16 @@ import { promises as fsp } from 'node:fs';
 import path from 'node:path';
 import {
   armarArbol,
+  cerrarArbolPosix,
   edadNavegadorMs,
   elegirHuerfanos,
   esNavegadorHeadless,
   intervaloPollMs,
   leerRegistro,
   leerRegistros,
+  listarPosix,
   mismoInicio,
+  parsearComm,
   parsearPs,
   propiosDe,
 } from '../lib/procesos.mjs';
@@ -430,11 +433,414 @@ test('leerRegistro devuelve null si el archivo no existe', async () => {
 test('README describe el sondeo, la variable de prueba y los limites de Linux y macOS', async () => {
   const texto = await fsp.readFile(path.join(RAIZ, 'README.md'), 'utf8');
   assert.ok(texto.includes('min(PROCESOS_POLL_MS, 250)'), texto);
-  assert.ok(texto.includes('minimo de 50 ms en Windows y de 100 ms en los demas'), texto);
+  assert.ok(texto.includes('mínimo de 50 ms en Windows y de 100 ms en los demás'), texto);
   assert.ok(texto.includes('PROCESOS_PRUEBA_FALLA_LISTA'), texto);
   assert.ok(texto.includes('solo para pruebas'), texto);
   assert.match(texto, /Probada en\s+Windows 11/, texto);
-  assert.ok(texto.includes('precision de segundos'), texto);
-  assert.ok(texto.includes('ruta de un navegador tiene espacios'), texto);
-  assert.ok(texto.includes('no su subarbol'), texto);
+  assert.match(texto, /nació hasta 1 s\s+antes que él se toma por el comando/, texto);
+  assert.match(texto, /un hijo que nace después de la lista no se alcanza/, texto);
+  assert.match(texto, /`Google Chrome for Testing`/, texto);
+});
+
+test('armarArbol reconoce hijos de la raiz provisional con toleranciaRaizMs de 1000', () => {
+  const raiz = { pid: 10, inicioMs: 10400 };
+  const observados = [
+    proceso(10, 1, 10400),
+    proceso(20, 10, 10000),
+    proceso(30, 20, 10000),
+  ];
+  assert.deepEqual(
+    armarArbol({ raiz, procesos: observados, toleranciaRaizMs: 1000 }).map((item) => item.pid),
+    [20, 30],
+  );
+  assert.deepEqual(
+    armarArbol({ raiz, procesos: observados, toleranciaRaizMs: 0 }).map((item) => item.pid),
+    [],
+  );
+});
+
+test('armarArbol aplica la tolerancia de la raiz en el limite exacto de 1000 ms', () => {
+  const raiz = { pid: 10, inicioMs: 10400 };
+  const enElLimite = [proceso(10, 1, 10400), proceso(20, 10, 9400)];
+  const unMsAntes = [proceso(10, 1, 10400), proceso(20, 10, 9399)];
+  assert.deepEqual(
+    armarArbol({ raiz, procesos: enElLimite, toleranciaRaizMs: 1000 }).map((item) => item.pid),
+    [20],
+  );
+  assert.deepEqual(
+    armarArbol({ raiz, procesos: unMsAntes, toleranciaRaizMs: 1000 }).map((item) => item.pid),
+    [],
+  );
+});
+
+test('armarArbol no aplica la tolerancia a un eslabon que no es la raiz', () => {
+  const raiz = { pid: 10, inicioMs: 10000 };
+  const observados = [
+    proceso(10, 1, 10000),
+    proceso(40, 10, 11000),
+    proceso(50, 40, 10500),
+  ];
+  assert.deepEqual(
+    armarArbol({ raiz, procesos: observados, toleranciaRaizMs: 1000 }).map((item) => item.pid),
+    [40],
+  );
+});
+
+test('armarArbol con toleranciaRaizMs no cuenta un PID viejo ni a sus hijos', () => {
+  const raiz = { pid: 10, inicioMs: 10000 };
+  const observados = [
+    proceso(10, 1, 3000),
+    proceso(20, 10, 4000),
+    proceso(30, 20, 5000),
+    proceso(10, 1, 10000),
+  ];
+  assert.deepEqual(
+    armarArbol({ raiz, procesos: observados, toleranciaRaizMs: 1000 }),
+    [],
+  );
+});
+
+test('armarArbol usa tolerancia 0 en Windows y 1000 fuera de Windows por defecto', () => {
+  const raiz = { pid: 10, inicioMs: 10400 };
+  const observados = [
+    proceso(10, 1, 10400),
+    proceso(20, 10, 10000),
+    proceso(30, 20, 10000),
+  ];
+  const original = Object.getOwnPropertyDescriptor(process, 'platform');
+  try {
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+    assert.deepEqual(
+      armarArbol({ raiz, procesos: observados }).map((item) => item.pid),
+      [],
+    );
+    Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+    assert.deepEqual(
+      armarArbol({ raiz, procesos: observados }).map((item) => item.pid),
+      [20, 30],
+    );
+    assert.deepEqual(
+      armarArbol({ raiz, procesos: [proceso(10, 1, 10400), proceso(20, 10, 9400)] }).map(
+        (item) => item.pid,
+      ),
+      [20],
+    );
+    assert.deepEqual(
+      armarArbol({ raiz, procesos: [proceso(10, 1, 10400), proceso(20, 10, 9399)] }),
+      [],
+    );
+    Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
+    assert.deepEqual(
+      armarArbol({ raiz, procesos: observados }).map((item) => item.pid),
+      [20, 30],
+    );
+    assert.deepEqual(
+      armarArbol({ raiz, procesos: [proceso(10, 1, 10400), proceso(20, 10, 9400)] }).map(
+        (item) => item.pid,
+      ),
+      [20],
+    );
+    assert.deepEqual(
+      armarArbol({ raiz, procesos: [proceso(10, 1, 10400), proceso(20, 10, 9399)] }),
+      [],
+    );
+  } finally {
+    Object.defineProperty(process, 'platform', original);
+  }
+});
+
+test('parsearComm lee pid y comm con espacios e ignora lineas invalidas', () => {
+  const texto = [
+    '',
+    '   1 /sbin/launchd',
+    '  812 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome   ',
+    '  abc no-es-pid',
+    '   0 /cero',
+    '  -5 /negativo',
+    '',
+  ].join('\n');
+  const nombres = parsearComm(texto);
+  assert.ok(nombres instanceof Map);
+  assert.equal(nombres.size, 2);
+  assert.equal(nombres.get(1), '/sbin/launchd');
+  assert.equal(nombres.get(812), '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome');
+});
+
+test('parsearPs usa el nombre de ps comm con basename y el primer token si falta', () => {
+  const lineaPs =
+    '  812     1 Fri Dec 18 10:20:00 2026 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome --headless\n';
+  const nombres = parsearComm('  812 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome\n');
+  const conNombres = parsearPs(lineaPs, nombres);
+  assert.equal(conNombres[0].nombre, 'Google Chrome');
+  assert.equal(
+    conNombres[0].comando,
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --headless',
+  );
+  const sinMapa = parsearPs(lineaPs, new Map());
+  assert.equal(sinMapa[0].nombre, 'Google');
+  const sinSegundo = parsearPs(lineaPs);
+  assert.equal(sinSegundo[0].nombre, 'Google');
+  const mixta =
+    lineaPs + '  900     1 Fri Dec 18 10:20:00 2026 /usr/bin/node script.mjs\n';
+  const procesos = parsearPs(mixta, nombres);
+  assert.equal(procesos[0].nombre, 'Google Chrome');
+  assert.equal(procesos[1].nombre, 'node');
+});
+
+test('esNavegadorHeadless reconoce los nombres de macOS con espacios y mayusculas', () => {
+  const aceptados = [
+    'Google Chrome',
+    'google chrome',
+    'GOOGLE CHROME',
+    'Google Chrome for Testing',
+    'google chrome for testing',
+    'Microsoft Edge',
+    'MICROSOFT EDGE',
+    'Chromium',
+  ];
+  for (const nombre of aceptados) {
+    assert.equal(
+      esNavegadorHeadless({ nombre, comando: `${nombre} --headless` }),
+      true,
+      nombre,
+    );
+  }
+  for (const nombre of ['Google Chrome Helper', 'Google']) {
+    assert.equal(
+      esNavegadorHeadless({ nombre, comando: `${nombre} --headless` }),
+      false,
+      nombre,
+    );
+  }
+  for (const nombre of ['Google Chrome', 'Google Chrome for Testing', 'Microsoft Edge']) {
+    assert.equal(
+      esNavegadorHeadless({ nombre, comando: `${nombre} --headless --type=renderer` }),
+      false,
+      nombre,
+    );
+  }
+});
+
+test('listarPosix corre ps de args y comm con LC_ALL=C y usa los nombres', async () => {
+  const llamadas = [];
+  const salidaPs =
+    '  812     1 Fri Dec 18 10:20:00 2026 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome --headless\n';
+  const ejecutarFn = async (programa, argumentos, opciones) => {
+    llamadas.push({ programa, argumentos, opciones });
+    if (argumentos.includes('pid=,ppid=,lstart=,args=')) return salidaPs;
+    if (argumentos.includes('pid=,comm=')) {
+      return '  812 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome\n';
+    }
+    throw new Error('argumentos inesperados');
+  };
+  const procesos = await listarPosix(ejecutarFn);
+  assert.equal(llamadas.length, 2);
+  assert.equal(llamadas[0].programa, 'ps');
+  assert.deepEqual(llamadas[0].argumentos, ['-eo', 'pid=,ppid=,lstart=,args=']);
+  assert.equal(llamadas[0].opciones.entorno.LC_ALL, 'C');
+  assert.equal(llamadas[0].opciones.entorno.LANG, 'C');
+  assert.equal(llamadas[1].programa, 'ps');
+  assert.deepEqual(llamadas[1].argumentos, ['-eo', 'pid=,comm=']);
+  assert.equal(llamadas[1].opciones.entorno.LC_ALL, 'C');
+  assert.equal(llamadas[1].opciones.entorno.LANG, 'C');
+  assert.equal(procesos.length, 1);
+  assert.equal(procesos[0].nombre, 'Google Chrome');
+});
+
+test('listarPosix sigue con el primer token si ps comm falla', async () => {
+  const salidaPs =
+    '  812     1 Fri Dec 18 10:20:00 2026 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome --headless\n';
+  const ejecutarFn = async (programa, argumentos) => {
+    if (argumentos.includes('pid=,comm=')) throw new Error('comm fallo');
+    return salidaPs;
+  };
+  const procesos = await listarPosix(ejecutarFn);
+  assert.equal(procesos.length, 1);
+  assert.equal(procesos[0].nombre, 'Google');
+});
+
+test('listarPosix rechaza con el error del primer ps', async () => {
+  const errorPs = new Error('ps fallo');
+  let llamadas = 0;
+  const ejecutarFn = async (programa, argumentos) => {
+    llamadas++;
+    if (argumentos.includes('pid=,comm=')) return '';
+    throw errorPs;
+  };
+  await assert.rejects(listarPosix(ejecutarFn), (error) => error === errorPs);
+  assert.equal(llamadas, 1);
+});
+
+test('cerrarArbolPosix mata la raiz y su subarbol segun una sola lista', async () => {
+  const lista = [
+    proceso(100, 1, 1000),
+    proceso(103, 100, 1200),
+    proceso(101, 100, 1100),
+    proceso(102, 101, 1300),
+    proceso(104, 102, 1400),
+    proceso(200, 1, 1500),
+    proceso(201, 200, 1600),
+  ];
+  let vecesLista = 0;
+  const muertos = [];
+  const resultado = await cerrarArbolPosix(100, {
+    listar: async () => {
+      vecesLista++;
+      return lista;
+    },
+    matar: (p) => {
+      muertos.push(p);
+    },
+  });
+  assert.equal(vecesLista, 1);
+  assert.equal(resultado, true);
+  assert.deepEqual(muertos, [100, 101, 102, 103, 104]);
+});
+
+test('cerrarArbolPosix no repite PIDs ni entra en un ciclo de ppid', async () => {
+  const lista = [
+    proceso(100, 101, 1000),
+    proceso(101, 100, 1100),
+    proceso(101, 100, 1100),
+    proceso(102, 101, 1200),
+  ];
+  const muertos = [];
+  const resultado = await cerrarArbolPosix(100, {
+    listar: async () => lista,
+    matar: (p) => {
+      muertos.push(p);
+    },
+  });
+  assert.equal(resultado, true);
+  assert.deepEqual(muertos, [100, 101, 102]);
+});
+
+test('cerrarArbolPosix mata solo la raiz si listar falla y devuelve si pudo', async () => {
+  const muertos = [];
+  const conLista = await cerrarArbolPosix(100, {
+    listar: async () => {
+      throw new Error('sin lista');
+    },
+    matar: (p) => {
+      muertos.push(p);
+    },
+  });
+  assert.equal(conLista, true);
+  assert.deepEqual(muertos, [100]);
+  const rechaza = await cerrarArbolPosix(100, {
+    listar: async () => {
+      throw new Error('sin lista');
+    },
+    matar: () => {
+      throw new Error('ESRCH');
+    },
+  });
+  assert.equal(rechaza, false);
+});
+
+test('cerrarArbolPosix sigue con los descendientes si matar lanza', async () => {
+  const lista = [
+    proceso(100, 1, 1000),
+    proceso(101, 100, 1100),
+    proceso(102, 101, 1200),
+    proceso(103, 100, 1300),
+  ];
+  const muertos = [];
+  const resultado = await cerrarArbolPosix(100, {
+    listar: async () => lista,
+    matar: (p) => {
+      muertos.push(p);
+      if (p === 100) throw new Error('ESRCH');
+      if (p === 102) throw new Error('EPERM');
+    },
+  });
+  assert.equal(resultado, false);
+  assert.deepEqual(muertos, [100, 101, 102, 103]);
+});
+
+test('cerrarArbolPosix nunca mata process.pid', async () => {
+  const lista = [
+    proceso(100, 1, 1000),
+    proceso(101, 100, 1100),
+    proceso(process.pid, 100, 1200),
+  ];
+  const muertos = [];
+  const resultado = await cerrarArbolPosix(100, {
+    listar: async () => lista,
+    matar: (p) => {
+      muertos.push(p);
+    },
+  });
+  assert.equal(resultado, true);
+  assert.deepEqual(muertos, [100, 101]);
+  assert.equal(muertos.includes(process.pid), false);
+
+  const conPropioPid = [];
+  const resultadoPropio = await cerrarArbolPosix(process.pid, {
+    listar: async () => [proceso(process.pid, 1, 1000), proceso(101, process.pid, 1100)],
+    matar: (p) => {
+      conPropioPid.push(p);
+    },
+  });
+  assert.equal(resultadoPropio, false);
+  assert.equal(conPropioPid.includes(process.pid), false);
+  assert.deepEqual(conPropioPid, [101]);
+});
+
+test('cerrarArbolPosix devuelve false sin tocar nada si el pid no es entero positivo', async () => {
+  let llamadas = 0;
+  for (const pid of [0, -5, 1.5, Number.NaN, '100', null, undefined]) {
+    const resultado = await cerrarArbolPosix(pid, {
+      listar: async () => {
+        llamadas++;
+        return [];
+      },
+      matar: () => {
+        llamadas++;
+      },
+    });
+    assert.equal(resultado, false, String(pid));
+  }
+  assert.equal(llamadas, 0);
+});
+
+test('armarArbol no toma a un proceso como su propio padre', () => {
+  const raiz = { pid: 10, inicioMs: 10000 };
+  const observados = [
+    proceso(10, 1, 10000),
+    proceso(10, 10, 15000),
+  ];
+  assert.deepEqual(
+    armarArbol({ raiz, procesos: observados, toleranciaRaizMs: 1000 }),
+    [proceso(10, 10, 15000)],
+  );
+});
+
+test('cerrarArbolPosix ignora entradas nulas en la lista', async () => {
+  const muertos = [];
+  const resultado = await cerrarArbolPosix(100, {
+    listar: async () => [null, proceso(100, 1, 1000)],
+    matar: (p) => {
+      muertos.push(p);
+    },
+  });
+  assert.equal(resultado, true);
+  assert.deepEqual(muertos, [100]);
+});
+
+test('cerrarArbolPosix ignora procesos con pid o ppid invalidos en la lista', async () => {
+  const muertos = [];
+  const resultado = await cerrarArbolPosix(100, {
+    listar: async () => [
+      proceso(0, 100, 1100),
+      proceso(100, 1, 1000),
+      proceso(-5, 100, 1200),
+      proceso(102, 'no-num', 1300),
+    ],
+    matar: (p) => {
+      muertos.push(p);
+    },
+  });
+  assert.equal(resultado, true);
+  assert.deepEqual(muertos, [100]);
 });
