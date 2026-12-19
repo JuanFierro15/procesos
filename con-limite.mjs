@@ -332,7 +332,7 @@ async function main() {
         const cerradosAhora = [];
         if (lista) {
           for (const descendiente of descendientes) {
-            if (esRaizRegistrada(descendiente) || esHostDeConsola(descendiente)) continue;
+            if (esRaizRegistrada(descendiente)) continue;
             const vivo = lista.some(
               (proceso) =>
                 proceso.pid === descendiente.pid &&
@@ -340,7 +340,10 @@ async function main() {
             );
             if (!vivo) continue;
             if (await cerrarProceso(descendiente.pid)) {
-              cerrados++;
+              // El host de consola se cierra (sin job nadie mas lo haria), pero no
+              // se cuenta: sale solo cuando muere su cliente. Si la lista final
+              // fallo y el job lo cierra, si se cuenta (no se sabe que lo es).
+              if (!esHostDeConsola(descendiente)) cerrados++;
               cerradosAhora.push(descendiente);
             }
           }
@@ -354,13 +357,7 @@ async function main() {
         if (job) {
           const quedaban = await job.cerrar();
           if (quedaban === null) avisar('el job no respondio al cerrar');
-          else {
-            const hostsConsola = new Set();
-            for (const proceso of todos.values()) {
-              if (esHostDeConsola(proceso)) hostsConsola.add(proceso.pid);
-            }
-            cerrados += quedaban.filter((pid) => !hostsConsola.has(pid)).length;
-          }
+          else cerrados += quedaban.length;
         }
 
         if (!falloLista && archivo) {

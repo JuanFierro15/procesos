@@ -96,7 +96,7 @@ export async function limpiarVigilados() {
   if (vigilados.size === 0) return;
   let lista = [];
   try {
-    lista = await listarProcesos();
+    lista = await listarConReintento();
   } catch {
     return;
   }

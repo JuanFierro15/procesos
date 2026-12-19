@@ -365,6 +365,17 @@ test('esHostDeConsola rechaza formas que no cumplen exactamente el comando', () 
     'C:/windows/system32/conhost.exe 0x4',
     'C:\\windows\\system32\\conhost.exe0x4',
     '',
+    // Un conhost --headless que lanza otro comando no pasa por una ruta.
+    'C:\\Windows\\System32\\conhost.exe --headless C:\\app\\conhost.exe 0x4',
+    'C:\\Windows\\System32\\conhost.exe --headless sub\\conhost.exe 0x4',
+    // \??\ solo va delante de una unidad.
+    '\\??\\conhost.exe 0x4',
+    '\\??\\x\\conhost.exe 0x4',
+    // Carpetas con espacios o caracteres invalidos.
+    'C:\\Program Files\\conhost.exe 0x4',
+    'C:\\a|b\\conhost.exe 0x4',
+    'C:\\a\\\\conhost.exe 0x4',
+    'CC:\\conhost.exe 0x4',
   ];
   for (const comando of falsosComandos) {
     assert.equal(esHostDeConsola({ nombre: 'conhost.exe', comando }), false, comando);

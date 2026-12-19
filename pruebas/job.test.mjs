@@ -19,6 +19,7 @@ import {
   esperarCierre,
   estaVivo,
   limpiarVigilados,
+  listarConReintento,
   matarArbol,
   matarSolo,
   procesos,
@@ -274,7 +275,11 @@ if ($reanudar) { $r = [N.T]::NtResumeProcess($p.Handle); if ($r -eq 0) { 'reanud
 function suspenderProceso(script, pid, reanudar = false) {
   const argumentos = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, '-id', String(pid)];
   if (reanudar) argumentos.push('-reanudar');
-  const resultado = spawnSync('powershell.exe', argumentos, { encoding: 'utf8', windowsHide: true });
+  const resultado = spawnSync('powershell.exe', argumentos, {
+    encoding: 'utf8',
+    windowsHide: true,
+    timeout: 60000,
+  });
   return {
     estado: String(resultado.stdout || '').trim(),
     error: resultado.error ? resultado.error.message : '',
@@ -412,106 +417,117 @@ test(
   },
 );
 
+// C2b: suspende el conhost del lanzador (como si no le tocara CPU) para que
+// siga vivo cuando con-limite termina: el recorrido del arbol lo cierra y no lo
+// cuenta.
+async function probarConhostSuspendido(estado) {
+  const archivoPid = path.join(estado, 'nieto.pid');
+  const seguir = path.join(estado, 'seguir');
+  const log = path.join(estado, 'log.txt');
+  const nieto = await escribirScript(estado, 'nieto.mjs', NIETO);
+  const medio = await escribirScript(estado, 'medio.mjs', MEDIO);
+  const comando = await escribirScript(
+    estado,
+    'comando.mjs',
+    COMANDO.replace(
+      'existsSync(process.argv[4])',
+      `existsSync(process.argv[4]) && existsSync(${JSON.stringify(seguir)})`,
+    ),
+  );
+  const scriptSuspender = await escribirScript(estado, 'suspender.ps1', SUSPENDER_PS1);
+  const hijo = spawn(
+    process.execPath,
+    [CON_LIMITE, '--log', log, '--', process.execPath, comando, medio, nieto, archivoPid],
+    { env: entorno(estado, { PROCESOS_PRUEBA_SIN_OBSERVADOR: '1' }), stdio: 'ignore', windowsHide: true },
+  );
+  vigilar(hijo.pid);
+  const cerrado = new Promise((resolver) => {
+    hijo.on('close', (codigo) => resolver(codigo === null ? -1 : codigo));
+    hijo.on('error', () => resolver(-1));
+  });
+  let pidNieto = null;
+  let lanzador = null;
+  let conhost = null;
+  let suspendido = false;
+  try {
+    pidNieto = await leerPid(archivoPid);
+    vigilar(pidNieto);
+    let errorListado = null;
+    try {
+      await esperar(
+        async () => {
+          let lista;
+          try {
+            lista = await listarConReintento();
+          } catch (error) {
+            errorListado = error;
+            return false;
+          }
+          lanzador =
+            lista.find(
+              (proceso) => proceso.ppid === hijo.pid && (proceso.comando || '').includes('lanzador.mjs'),
+            ) || null;
+          conhost = lanzador
+            ? lista.find(
+                (proceso) =>
+                  proceso.ppid === lanzador.pid &&
+                  String(proceso.nombre || '').toLowerCase() === 'conhost.exe',
+              ) || null
+            : null;
+          return conhost !== null;
+        },
+        { limiteMs: 30000, descripcion: 'que exista el conhost.exe hijo del lanzador' },
+      );
+    } catch {
+      // Se informa abajo con un mensaje claro.
+    }
+    assert.ok(
+      conhost,
+      `no se encontro el conhost.exe hijo del lanzador${
+        lanzador ? ` ${lanzador.pid}` : ' (no se encontro lanzador.mjs hijo de con-limite)'
+      }${errorListado ? `; ultimo error del listado: ${errorListado.message}` : ''}`,
+    );
+    vigilar(lanzador.pid, lanzador.inicioMs);
+    vigilar(conhost.pid, conhost.inicioMs);
+    const suspension = suspenderProceso(scriptSuspender, conhost.pid, false);
+    assert.equal(
+      suspension.estado,
+      'suspendido',
+      `no se pudo suspender el conhost ${conhost.pid}: ${JSON.stringify(suspension)}`,
+    );
+    suspendido = true;
+    await fsp.writeFile(seguir, '');
+    const codigo = await esperarCierre(cerrado, {
+      limiteMs: 60000,
+      descripcion: 'que con-limite termine tras crear seguir',
+    });
+    assert.equal(codigo, 0);
+    await esperar(async () => !(await estaVivo(pidNieto)), {
+      limiteMs: 5000,
+      descripcion: `que el nieto ${pidNieto} quede muerto`,
+    });
+    await esperar(async () => !(await estaVivo(conhost.pid, conhost.inicioMs)), {
+      limiteMs: 5000,
+      descripcion: `que el conhost ${conhost.pid} quede cerrado`,
+    });
+    const contenido = await fsp.readFile(log, 'utf8');
+    const lineas = contenido.trimEnd().split(/\r?\n/);
+    assert.match(lineas[lineas.length - 1], /^\[con-limite\] fin codigo=0 segundos=\d+ cerrados=1$/);
+  } finally {
+    if (suspendido && conhost && (await estaVivo(conhost.pid, conhost.inicioMs))) {
+      suspenderProceso(scriptSuspender, conhost.pid, true);
+    }
+    if (await estaVivo(hijo.pid)) await matarArbol(hijo.pid);
+    if (lanzador && (await estaVivo(lanzador.pid, lanzador.inicioMs))) await matarArbol(lanzador.pid);
+    if (pidNieto && (await estaVivo(pidNieto))) await matarArbol(pidNieto);
+  }
+}
+
 test(
-  'C2b: el conhost del lanzador no se cuenta como cerrado aunque siga vivo',
+  'C2b: el conhost del lanzador se cierra en el arbol y no se cuenta aunque siga vivo',
   { skip: !WIN, timeout: 180000 },
   async () => {
-    await conEstado(async (estado) => {
-      const archivoPid = path.join(estado, 'nieto.pid');
-      const seguir = path.join(estado, 'seguir');
-      const log = path.join(estado, 'log.txt');
-      const nieto = await escribirScript(estado, 'nieto.mjs', NIETO);
-      const medio = await escribirScript(estado, 'medio.mjs', MEDIO);
-      const comando = await escribirScript(
-        estado,
-        'comando.mjs',
-        COMANDO.replace(
-          'existsSync(process.argv[4])',
-          `existsSync(process.argv[4]) && existsSync(${JSON.stringify(seguir)})`,
-        ),
-      );
-      const scriptSuspender = await escribirScript(estado, 'suspender.ps1', SUSPENDER_PS1);
-      const hijo = spawn(
-        process.execPath,
-        [CON_LIMITE, '--log', log, '--', process.execPath, comando, medio, nieto, archivoPid],
-        {
-          env: entorno(estado, { PROCESOS_PRUEBA_SIN_OBSERVADOR: '1' }),
-          stdio: 'ignore',
-          windowsHide: true,
-        },
-      );
-      vigilar(hijo.pid);
-      const cerrado = new Promise((resolver) => {
-        hijo.on('close', (codigo) => resolver(codigo === null ? -1 : codigo));
-        hijo.on('error', () => resolver(-1));
-      });
-      let pidNieto = null;
-      let lanzador = null;
-      let conhost = null;
-      let suspendido = false;
-      try {
-        pidNieto = await leerPid(archivoPid);
-        vigilar(pidNieto);
-        try {
-          await esperar(
-            async () => {
-              const lista = await procesos();
-              lanzador =
-                lista.find(
-                  (proceso) =>
-                    proceso.ppid === hijo.pid && (proceso.comando || '').includes('lanzador.mjs'),
-                ) || null;
-              conhost = lanzador
-                ? lista.find(
-                    (proceso) =>
-                      proceso.ppid === lanzador.pid &&
-                      String(proceso.nombre || '').toLowerCase() === 'conhost.exe',
-                  ) || null
-                : null;
-              return conhost !== null;
-            },
-            { limiteMs: 30000, descripcion: 'que exista el conhost.exe hijo del lanzador' },
-          );
-        } catch {
-          // Se informa abajo con un mensaje claro.
-        }
-        assert.ok(
-          conhost,
-          `no se encontro el conhost.exe hijo del lanzador${
-            lanzador ? ` ${lanzador.pid}` : ' (no se encontro lanzador.mjs hijo de con-limite)'
-          }`,
-        );
-        vigilar(lanzador.pid);
-        const suspension = suspenderProceso(scriptSuspender, conhost.pid, false);
-        assert.equal(
-          suspension.estado,
-          'suspendido',
-          `no se pudo suspender el conhost ${conhost.pid}: ${JSON.stringify(suspension)}`,
-        );
-        suspendido = true;
-        await fsp.writeFile(seguir, '');
-        const codigo = await esperarCierre(cerrado, {
-          limiteMs: 60000,
-          descripcion: 'que con-limite termine tras crear seguir',
-        });
-        assert.equal(codigo, 0);
-        await esperar(async () => !(await estaVivo(pidNieto)), {
-          limiteMs: 5000,
-          descripcion: `que el nieto ${pidNieto} quede muerto`,
-        });
-        const contenido = await fsp.readFile(log, 'utf8');
-        const lineas = contenido.trimEnd().split(/\r?\n/);
-        assert.match(
-          lineas[lineas.length - 1],
-          /^\[con-limite\] fin codigo=0 segundos=\d+ cerrados=1$/,
-        );
-      } finally {
-        if (suspendido && conhost) suspenderProceso(scriptSuspender, conhost.pid, true);
-        if (await estaVivo(hijo.pid)) await matarArbol(hijo.pid);
-        if (lanzador && (await estaVivo(lanzador.pid))) await matarArbol(lanzador.pid);
-        if (pidNieto && (await estaVivo(pidNieto))) await matarArbol(pidNieto);
-      }
-    });
+    await conEstado((estado) => probarConhostSuspendido(estado));
   },
 );
 
