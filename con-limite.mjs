@@ -13,6 +13,7 @@ import {
   carpetaEstado,
   cerrarProceso,
   escribirRegistro,
+  esHostDeConsola,
   esperarQueMueran,
   iniciarJob,
   iniciarObservador,
@@ -331,7 +332,7 @@ async function main() {
         const cerradosAhora = [];
         if (lista) {
           for (const descendiente of descendientes) {
-            if (esRaizRegistrada(descendiente)) continue;
+            if (esRaizRegistrada(descendiente) || esHostDeConsola(descendiente)) continue;
             const vivo = lista.some(
               (proceso) =>
                 proceso.pid === descendiente.pid &&
@@ -353,7 +354,13 @@ async function main() {
         if (job) {
           const quedaban = await job.cerrar();
           if (quedaban === null) avisar('el job no respondio al cerrar');
-          else cerrados += quedaban.length;
+          else {
+            const hostsConsola = new Set();
+            for (const proceso of todos.values()) {
+              if (esHostDeConsola(proceso)) hostsConsola.add(proceso.pid);
+            }
+            cerrados += quedaban.filter((pid) => !hostsConsola.has(pid)).length;
+          }
         }
 
         if (!falloLista && archivo) {
