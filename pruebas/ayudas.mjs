@@ -53,9 +53,19 @@ export async function buscarProceso(pid) {
 }
 
 export async function estaVivo(pid, inicioMs = null) {
+  if (!Number.isInteger(pid) || pid <= 0 || pid > 0x7fffffff) return false;
+  if (inicioMs === null) {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch (error) {
+      if (error.code === 'ESRCH') return false;
+      if (error.code === 'EPERM') return true;
+      throw error;
+    }
+  }
   const proceso = await buscarProceso(pid);
   if (!proceso) return false;
-  if (inicioMs === null) return true;
   return mismoInicio(proceso.inicioMs, inicioMs);
 }
 
