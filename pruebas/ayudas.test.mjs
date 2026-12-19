@@ -179,6 +179,8 @@ test('C3: con inicioMs numerico lista procesos y compara con mismoInicio', async
     const proceso = await buscarProceso(hijo.pid);
     assert.ok(proceso, 'el durmiente debe aparecer en la lista de procesos');
     assert.equal(await estaVivo(hijo.pid, proceso.inicioMs), true);
+    assert.equal(await estaVivo(hijo.pid, proceso.inicioMs + 2000), true);
+    assert.equal(await estaVivo(hijo.pid, proceso.inicioMs + 2001), false);
     assert.equal(await estaVivo(hijo.pid, proceso.inicioMs + 60000), false);
   } finally {
     await cerrarDurmiente(hijo, salida);
@@ -195,7 +197,7 @@ test('C3: con inicioMs numerico llama a listarProcesos', async () => {
 });
 
 test('C4: PID no entero o no positivo devuelve false sin llamar a process.kill', async () => {
-  const invalidos = [0, -1, 1.5, NaN];
+  const invalidos = [0, -1, 1.5, NaN, 2 ** 31];
   const llamadas = [];
   await conKillFalso(
     (pid, senal) => {

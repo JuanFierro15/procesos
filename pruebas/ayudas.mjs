@@ -53,7 +53,7 @@ export async function buscarProceso(pid) {
 }
 
 export async function estaVivo(pid, inicioMs = null) {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
+  if (!Number.isInteger(pid) || pid <= 0 || pid > 0x7fffffff) return false;
   if (inicioMs === null) {
     try {
       process.kill(pid, 0);
