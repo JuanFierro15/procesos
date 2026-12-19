@@ -8,6 +8,7 @@ import {
   durmiente,
   esperarCierre,
   estaVivo,
+  listarConReintento,
   matarSolo,
 } from './ayudas.mjs';
 import { cerrarProceso } from '../lib/procesos.mjs';
@@ -194,6 +195,56 @@ test('C3: con inicioMs numerico llama a listarProcesos', async () => {
       /listarProcesos no deberia llamarse/,
     );
   });
+});
+
+test('listarConReintento devuelve la lista al primer intento', async () => {
+  const lista = [{ pid: 1, inicioMs: 10 }];
+  let llamadas = 0;
+  const resultado = await listarConReintento(async () => {
+    llamadas++;
+    return lista;
+  });
+  assert.equal(resultado, lista);
+  assert.equal(llamadas, 1);
+});
+
+test('listarConReintento reintenta y devuelve la lista al tercer intento', async () => {
+  const lista = [{ pid: 2, inicioMs: 20 }];
+  let llamadas = 0;
+  const resultado = await listarConReintento(async () => {
+    llamadas++;
+    if (llamadas < 3) throw new Error(`falla ${llamadas}`);
+    return lista;
+  });
+  assert.equal(resultado, lista);
+  assert.equal(llamadas, 3);
+});
+
+test('listarConReintento lanza el error del tercer intento sin llamar una cuarta vez', async () => {
+  const errores = [new Error('uno'), new Error('dos'), new Error('tres')];
+  let llamadas = 0;
+  await assert.rejects(
+    listarConReintento(async () => {
+      const error = errores[llamadas];
+      llamadas++;
+      throw error;
+    }),
+    (error) => error === errores[2],
+  );
+  assert.equal(llamadas, 3);
+});
+
+test('listarConReintento con intentos 1 lanza sin reintentar', async () => {
+  const esperado = new Error('unico');
+  let llamadas = 0;
+  await assert.rejects(
+    listarConReintento(async () => {
+      llamadas++;
+      throw esperado;
+    }, 1),
+    (error) => error === esperado,
+  );
+  assert.equal(llamadas, 1);
 });
 
 test('C4: PID no entero o no positivo devuelve false sin llamar a process.kill', async () => {

@@ -47,8 +47,20 @@ export async function procesos() {
   return listarProcesos();
 }
 
+export async function listarConReintento(listar = listarProcesos, intentos = 3) {
+  let ultimoError = null;
+  for (let intento = 0; intento < intentos; intento++) {
+    try {
+      return await listar();
+    } catch (error) {
+      ultimoError = error;
+    }
+  }
+  throw ultimoError;
+}
+
 export async function buscarProceso(pid) {
-  const lista = await listarProcesos();
+  const lista = await listarConReintento();
   return lista.find((proceso) => proceso.pid === pid) || null;
 }
 
