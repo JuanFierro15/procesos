@@ -430,11 +430,11 @@ test('leerRegistro devuelve null si el archivo no existe', async () => {
 test('README describe el sondeo, la variable de prueba y los limites de Linux y macOS', async () => {
   const texto = await fsp.readFile(path.join(RAIZ, 'README.md'), 'utf8');
   assert.ok(texto.includes('min(PROCESOS_POLL_MS, 250)'), texto);
-  assert.ok(texto.includes('minimo de 50 ms en Windows y de 100 ms en los demas'), texto);
+  assert.ok(texto.includes('mínimo de 50 ms en Windows y de 100 ms en los demás'), texto);
   assert.ok(texto.includes('PROCESOS_PRUEBA_FALLA_LISTA'), texto);
   assert.ok(texto.includes('solo para pruebas'), texto);
   assert.match(texto, /Probada en\s+Windows 11/, texto);
-  assert.ok(texto.includes('precision de segundos'), texto);
+  assert.ok(texto.includes('precisión de segundos'), texto);
   assert.ok(texto.includes('ruta de un navegador tiene espacios'), texto);
-  assert.ok(texto.includes('no su subarbol'), texto);
+  assert.ok(texto.includes('no su subárbol'), texto);
 });
