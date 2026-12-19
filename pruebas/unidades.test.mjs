@@ -6,6 +6,7 @@ import {
   armarArbol,
   edadNavegadorMs,
   elegirHuerfanos,
+  esHostDeConsola,
   esNavegadorHeadless,
   intervaloPollMs,
   leerRegistro,
@@ -337,6 +338,54 @@ test('esNavegadorHeadless acepta --headless=new y nombres con .exe', () => {
   assert.equal(esNavegadorHeadless(navegador({ comando: 'msedge.exe --headless' })), true);
   assert.equal(esNavegadorHeadless(navegador({ nombre: 'firefox.exe', comando: 'firefox --headless' })), false);
   assert.equal(esNavegadorHeadless(navegador({ comando: 'msedge.exe --headless --type=gpu-process' })), false);
+});
+
+test('esHostDeConsola acepta conhost.exe con y sin prefijo y ruta absoluta', () => {
+  const trueComandos = [
+    '\\??\\C:\\windows\\system32\\conhost.exe 0x4',
+    'C:\\Windows\\System32\\CONHOST.EXE 0xffffffff',
+    'conhost.exe 0x4',
+    '\\??\\D:\\x\\conhost.exe 0xA',
+    '  conhost.exe 0x4  ',
+  ];
+  for (const comando of trueComandos) {
+    assert.equal(esHostDeConsola({ nombre: 'conhost.exe', comando }), true, comando);
+  }
+  assert.equal(esHostDeConsola({ nombre: 'CONHOST.EXE', comando: 'conhost.exe 0x4' }), true);
+});
+
+test('esHostDeConsola rechaza formas que no cumplen exactamente el comando', () => {
+  const falsosComandos = [
+    'conhost.exe --headless cmd.exe',
+    '\\??\\C:\\windows\\system32\\conhost.exe 0x4 extra',
+    'conhost.exe 0x',
+    'conhost.exe 0xG',
+    'conhost.exe  0x4',
+    'C:\\x\\miconhost.exe 0x4',
+    'C:/windows/system32/conhost.exe 0x4',
+    'C:\\windows\\system32\\conhost.exe0x4',
+    '',
+    // Un conhost --headless que lanza otro comando no pasa por una ruta.
+    'C:\\Windows\\System32\\conhost.exe --headless C:\\app\\conhost.exe 0x4',
+    'C:\\Windows\\System32\\conhost.exe --headless sub\\conhost.exe 0x4',
+    // \??\ solo va delante de una unidad.
+    '\\??\\conhost.exe 0x4',
+    '\\??\\x\\conhost.exe 0x4',
+    // Carpetas con espacios o caracteres invalidos.
+    'C:\\Program Files\\conhost.exe 0x4',
+    'C:\\a|b\\conhost.exe 0x4',
+    'C:\\a\\\\conhost.exe 0x4',
+    'CC:\\conhost.exe 0x4',
+  ];
+  for (const comando of falsosComandos) {
+    assert.equal(esHostDeConsola({ nombre: 'conhost.exe', comando }), false, comando);
+  }
+  assert.equal(esHostDeConsola({ nombre: 'node.exe', comando: 'conhost.exe 0x4' }), false);
+  assert.equal(esHostDeConsola({ nombre: 'conhost.exe' }), false);
+  assert.equal(esHostDeConsola({ comando: 'conhost.exe 0x4' }), false);
+  assert.equal(esHostDeConsola(null), false);
+  assert.equal(esHostDeConsola(undefined), false);
+  assert.equal(esHostDeConsola({}), false);
 });
 
 test('propiosDe sube por la cadena de padres', () => {

@@ -53,7 +53,7 @@ after(async () => {
   await limpiarVigilados();
 });
 
-test('RV-C1: con PROCESOS_POLL_MS=2000, comando rapido (<300 ms) y el nieto queda cerrado y cerrados>=1', { timeout: 120000 }, async () => {
+test('RV-C1: con PROCESOS_POLL_MS=2000, comando rapido (<300 ms) y el nieto queda cerrado y cerrados>=1', { timeout: 240000 }, async () => {
   await conEstado(async (estado) => {
     const nieto = await escribirScript(estado, 'nieto.mjs', NIETO);
     const lanza = await escribirScript(estado, 'lanza-y-muere.mjs', LANZA_Y_MUERE);

@@ -13,6 +13,7 @@ import {
   carpetaEstado,
   cerrarProceso,
   escribirRegistro,
+  esHostDeConsola,
   esperarQueMueran,
   iniciarJob,
   iniciarObservador,
@@ -339,7 +340,10 @@ async function main() {
             );
             if (!vivo) continue;
             if (await cerrarProceso(descendiente.pid)) {
-              cerrados++;
+              // El host de consola se cierra (sin job nadie mas lo haria), pero no
+              // se cuenta: sale solo cuando muere su cliente. Si la lista final
+              // fallo y el job lo cierra, si se cuenta (no se sabe que lo es).
+              if (!esHostDeConsola(descendiente)) cerrados++;
               cerradosAhora.push(descendiente);
             }
           }
