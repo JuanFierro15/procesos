@@ -133,7 +133,7 @@ test('V-C2: process.pid da true; durmiente vivo true, cerrado false dos veces', 
   }
 });
 
-test('V-C2: el PID de un proceso real externo (cmd de otro arbol) da true', async () => {
+test('V-C2: el PID de un cmd real lanzado a mano da true', async () => {
   // Un proceso vivo de esta misma suite: el propio node que corre las pruebas
   // ya se usa arriba; aqui un proceso hijo ajeno real a mano.
   const { spawn } = childProcess;
