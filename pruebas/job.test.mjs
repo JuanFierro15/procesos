@@ -514,12 +514,15 @@ async function probarConhostSuspendido(estado) {
     const lineas = contenido.trimEnd().split(/\r?\n/);
     assert.match(lineas[lineas.length - 1], /^\[con-limite\] fin codigo=0 segundos=\d+ cerrados=1$/);
   } finally {
-    if (suspendido && conhost && (await estaVivo(conhost.pid, conhost.inicioMs))) {
+    // Un listado que falla aca no corta el resto de la limpieza ni tapa el error
+    // de la prueba: lo que quede lo cierra limpiarVigilados.
+    const vivo = (pid, inicioMs = null) => estaVivo(pid, inicioMs).catch(() => false);
+    if (suspendido && conhost && (await vivo(conhost.pid, conhost.inicioMs))) {
       suspenderProceso(scriptSuspender, conhost.pid, true);
     }
-    if (await estaVivo(hijo.pid)) await matarArbol(hijo.pid);
-    if (lanzador && (await estaVivo(lanzador.pid, lanzador.inicioMs))) await matarArbol(lanzador.pid);
-    if (pidNieto && (await estaVivo(pidNieto))) await matarArbol(pidNieto);
+    if (await vivo(hijo.pid)) await matarArbol(hijo.pid);
+    if (lanzador && (await vivo(lanzador.pid, lanzador.inicioMs))) await matarArbol(lanzador.pid);
+    if (pidNieto && (await vivo(pidNieto))) await matarArbol(pidNieto);
   }
 }
 
