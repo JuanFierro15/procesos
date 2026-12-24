@@ -96,6 +96,8 @@ node con-limite.mjs [--minutos <n>] [--log <archivo>] [--etiqueta <texto>] -- <c
   el propio comando lanzado (una sola vez: el proceso real si ya lo vio, o uno
   provisional con la hora del lanzamiento si todavía no). El registro se escribe
   de forma atómica y se borra al terminar.
+- El observador guarda los procesos vivos, sus antepasados y el comando lanzado;
+  a los demás los olvida cuando faltan en 120 listas seguidas (cerca de un minuto).
 
 Ejemplos:
 
