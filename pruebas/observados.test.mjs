@@ -4,6 +4,7 @@ import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { promises as fsp } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import {
   LISTAS_PARA_OLVIDAR,
@@ -334,7 +335,22 @@ function* equipoAlAzar(azar, { listas, ocultosReusan }) {
   }
 }
 
-test('podar no cambia que descendientes vivos se reconocen (al azar)', { timeout: 300000 }, () => {
+// Los archivos de prueba corren a la vez y otros miden tiempos: las pruebas de puro
+// calculo ceden el procesador. Solo en Windows: en POSIX no se puede volver a subir.
+function cediendoProcesador(prueba) {
+  return (t) => {
+    if (process.platform !== 'win32') return prueba(t);
+    const antes = os.getPriority();
+    os.setPriority(os.constants.priority.PRIORITY_LOW);
+    try {
+      return prueba(t);
+    } finally {
+      os.setPriority(antes);
+    }
+  };
+}
+
+test('podar no cambia que descendientes vivos se reconocen (al azar)', { timeout: 300000 }, cediendoProcesador(() => {
   let olvidados = 0;
   let conCadenaVieja = 0;
   let distintos = 0;
@@ -385,7 +401,7 @@ test('podar no cambia que descendientes vivos se reconocen (al azar)', { timeout
   assert.ok(olvidados > 3000, `olvidados: ${olvidados}`);
   assert.ok(conCadenaVieja > 1000, `antepasados viejos: ${conCadenaVieja}`);
   assert.ok(distintos > 0, 'ningun oculto reuso el PID de un olvidado');
-});
+}));
 
 // Corrida larga: unos 350 vivos (la mitad, de un padre que ya murio) y procesos
 // que duran de una a tres listas, con PID que se reusan.
@@ -425,7 +441,7 @@ function* corridaLarga({ listas, cortosPorLista }) {
   }
 }
 
-test('ni lo guardado ni el costo por lista crecen con la corrida', { timeout: 300000 }, (t) => {
+test('ni lo guardado ni el costo por lista crecen con la corrida', { timeout: 300000 }, cediendoProcesador((t) => {
   const LISTAS = 10000;
   const TRAMO = 200;
   const observados = crearObservados();
@@ -482,7 +498,7 @@ test('ni lo guardado ni el costo por lista crecen con la corrida', { timeout: 30
   t.diagnostic(`${medida}; maximo guardado: ${maximo}`);
   assert.ok(final <= principio * 3, medida);
   assert.ok(final <= 50, medida);
-});
+}));
 
 const DUERME = 'setInterval(() => {}, 1000);\n';
 
