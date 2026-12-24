@@ -129,6 +129,9 @@ node huerfanos.mjs --resumen  # una línea, para avisos
   registro inválido. Si falla un listado, el de antes o el de después de cerrar,
   no borra ningún registro y lo avisa por los errores; el siguiente `--cerrar`
   los borra.
+  Si un proceso de un registro sigue vivo después de cerrar (no se dejó cerrar, o
+  es un antepasado del propio `huerfanos.mjs`), ese registro queda y se avisa
+  cuál es por los errores.
 - `--resumen` no imprime nada si no hay huérfanos. Si los hay, imprime una sola
   línea con el total, los nombres y el comando para cerrarlos.
 - Un argumento que no sea `--cerrar` ni `--resumen` termina con 2, sin listar ni
