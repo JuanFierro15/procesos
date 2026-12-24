@@ -46,6 +46,12 @@ error, igual que una consulta que falla. Si la consulta falla en menos de 5 s,
 se reintenta una sola vez. La primera tiene un límite de 30 s y el reintento, de
 10 s. Una consulta que no responde a tiempo no se reintenta.
 
+Cuando el comando acaba, vence el tiempo o llega una señal, `con-limite` termina
+en 30 s como máximo. Listar, cerrar y comprobar comparten un solo plazo de 18 s;
+el resto queda para el job, la salida y el log. Si no puede comprobar que todo se
+cerró, o algo sigue vivo, el registro queda para `huerfanos.mjs` y se avisa por
+los errores.
+
 ## Instalación
 
 Clona el repositorio (en esa ruta lo busca la skill `ciclo-verificado`; si no la usas, puede ir en cualquier carpeta):
@@ -159,7 +165,7 @@ llevan más de `PROCESOS_EDAD_NAVEGADOR_MIN` minutos vivos.
   afecta), el registro queda para `huerfanos.mjs` y se avisa por los errores.
 - `PROCESOS_PRUEBA_LISTADO`: solo para pruebas. Lista separada por comas con lo
   que pasa en cada consulta de procesos, en orden: `vacia` (devuelve `[]`),
-  `falla` (termina con código 1) o `bien` (la real). Acabada la lista, todas son
+  `falla` (termina con código 1), `cuelga` (no responde) o `bien` (la real). Acabada la lista, todas son
   reales. Un valor desconocido es un error. No afecta al observador de Windows.
 - `PROCESOS_PRUEBA_SIN_OBSERVADOR`: solo para pruebas. Si vale `1`,
   `con-limite` no arranca el observador, para que una prueba del job no pase

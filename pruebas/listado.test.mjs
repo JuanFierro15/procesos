@@ -168,7 +168,7 @@ test('C2 y C4: la consulta que no responde a tiempo no se reintenta y trae todo 
   assert.match(error.message, /no respondio a tiempo: uno\r?\ndos$/);
 
   // Aunque el reloj diga que fue rapida.
-  const { limites, opciones } = guion({ error }, { salida: SANA.win32 });
+  const { limites, opciones } = guion({ error }, { salida: SANA[process.platform] || SANA.linux });
   await assert.rejects(listarProcesos(opciones), (causa) => causa === error);
   assert.equal(limites.length, 1);
 });
@@ -202,7 +202,9 @@ function correrScript(antes = '') {
 }
 
 test('C5: si Get-CimInstance falla, el script termina con 1 y su mensaje en stderr', SOLO_WINDOWS, async () => {
-  for (const falla of ["throw 'cim roto'", "Write-Error 'cim roto'"]) {
+  // La ultima ya entrego un proceso sano: una lista a medias tampoco vale.
+  const uno = "[pscustomobject]@{ ProcessId = 7; ParentProcessId = 1; Name = 'a'; CreationDate = Get-Date }";
+  for (const falla of ["throw 'cim roto'", "Write-Error 'cim roto'", `${uno}; Write-Error 'cim roto'`]) {
     await assert.rejects(
       correrScript(`function Get-CimInstance { [CmdletBinding()] param($Clase) ${falla} }`),
       /termino con codigo 1: .*cim roto/,
@@ -419,6 +421,15 @@ test('PROCESOS_PRUEBA_LISTADO: un valor desconocido es un error que lo nombra, a
   });
 });
 
+test('PROCESOS_PRUEBA_LISTADO: solo espacios es como no ponerla', { timeout: 60000 }, async () => {
+  await conEstado(async (estado) => {
+    await registroAbandonado(estado, 2147483999);
+    const resultado = await cerrarHuerfanos(estado, '  ');
+    assert.equal(resultado.errores, '');
+    assert.equal((await registrosDe(estado)).length, 0);
+  });
+});
+
 test('C14: el README describe la lista vacia, el reintento y la variable de prueba', async () => {
   const texto = (await fsp.readFile(path.join(RAIZ, 'README.md'), 'utf8')).replace(/\s+/g, ' ');
   assert.match(texto, /una lista de procesos vacía es un error/);
@@ -426,5 +437,6 @@ test('C14: el README describe la lista vacia, el reintento y la variable de prue
   assert.match(texto, /límite de 30 s y el reintento, de 10 s/);
   assert.match(texto, /Si falla un listado.*no borra ningún registro/);
   assert.match(texto, /`PROCESOS_PRUEBA_LISTADO`: solo para pruebas/);
+  assert.match(texto, /termina en 30 s como máximo/);
   assert.doesNotMatch(texto, /solo se prueba de forma simulada/);
 });

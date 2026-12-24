@@ -12,6 +12,7 @@ import {
   borrarRegistro,
   carpetaEstado,
   cerrarProceso,
+  crearPlazo,
   escribirRegistro,
   esHostDeConsola,
   esperarQueMueran,
@@ -27,6 +28,14 @@ const USO =
   'uso: node con-limite.mjs [--minutos <n>] [--log <archivo>] [--etiqueta <texto>] -- <comando> [args...]';
 
 const LANZADOR = fileURLToPath(new URL('./lib/lanzador.mjs', import.meta.url));
+
+// Terminar tarda TOPE_MS como maximo. Listar, cerrar y esperar se reparten un
+// solo plazo, que acaba RESERVA_MS antes: lo que falta despues son el job (5 s),
+// la salida (3 s) y el log (2 s). El primer listado no puede gastarse el plazo:
+// tiene que quedar para cerrar el comando.
+const TOPE_MS = 30000;
+const RESERVA_MS = 12000;
+const PRIMER_LISTADO_MS = 9000;
 
 function leerArgumentos(argv) {
   let minutos = null;
@@ -111,7 +120,7 @@ async function main() {
   let codigoComando = null;
   let esperaCodigo = null;
   let cerrados = 0;
-  let falloLista = false;
+  let conservarRegistro = false;
   let archivo = null;
   let inicioPropio = Date.now();
   let observador = null;
@@ -196,13 +205,31 @@ async function main() {
       }
     });
 
-  const listarSeguro = async () => {
+  const anotar = (lista) => {
+    for (const proceso of lista) {
+      const clave = `${proceso.pid}|${proceso.inicioMs}`;
+      if (!observados.has(clave)) observados.set(clave, proceso);
+    }
+  };
+
+  const dejarRegistro = (motivo) => {
+    conservarRegistro = true;
+    avisar(`${motivo}; el registro queda para huerfanos.mjs`);
+  };
+
+  const dejarSiSiguen = (vivos) => {
+    if (vivos.length === 0) return;
+    const cuales = vivos.map((vivo) => `${vivo.pid} ${vivo.nombre || ''}`.trim()).join(', ');
+    dejarRegistro(`siguen vivos: ${cuales}`);
+  };
+
+  const listarSeguro = async (limiteMs) => {
     if (process.env.PROCESOS_PRUEBA_FALLA_LISTA === '1') {
       avisar('no se pudo listar procesos: falla simulada');
       return null;
     }
     try {
-      return await listarProcesos();
+      return await listarProcesos({ limiteMs });
     } catch (error) {
       avisar(`no se pudo listar procesos: ${error.message}`);
       return null;
@@ -270,9 +297,12 @@ async function main() {
 
     const codigoProbable =
       motivo === 'tiempo' ? 124 : motivo === 'senal' ? 130 : codigoHijo === null ? 1 : codigoHijo;
+    const plazo = crearPlazo(TOPE_MS - RESERVA_MS);
+    // Solo se llega aqui si algo sin limite se cuelga, como el disco.
     const tope = setTimeout(() => {
+      if (hijo && hijo.exitCode === null && hijo.signalCode === null) hijo.kill('SIGKILL');
       process.exit(codigoProbable);
-    }, 30000);
+    }, TOPE_MS);
     if (tope.unref) tope.unref();
 
     promesaFinal = (async () => {
@@ -286,15 +316,9 @@ async function main() {
           // La escritura fallo; el registro puede no existir.
         }
 
-        let lista = await listarSeguro();
-        falloLista = lista === null;
-        if (falloLista) {
-          // El registro queda: que tenga lo ultimo que vio el observador.
-          await encolarEscritura();
-          avisar(
-            'no se pudo listar procesos al terminar; el registro queda para huerfanos.mjs',
-          );
-        }
+        let lista = await listarSeguro(Math.min(PRIMER_LISTADO_MS, plazo.queda()));
+        if (lista) anotar(lista);
+        else dejarRegistro('no se pudo listar procesos al terminar');
 
         // Si mataron o vencieron al comando, cerrar su arbol. Nunca un PID que
         // ya termino: Windows puede haberlo reusado apenas salio.
@@ -304,10 +328,10 @@ async function main() {
           hijo.exitCode === null &&
           hijo.signalCode === null
         ) {
-          if (falloLista) {
+          if (!lista) {
             // Sin lista no se puede confirmar el inicio, pero Node mantiene
             // reservado el PID del hijo mientras no lo recoja: es seguro.
-            if (codigoHijo === null && (await cerrarProceso(hijo.pid))) cerrados++;
+            if (codigoHijo === null && (await cerrarProceso(hijo.pid, { limiteMs: plazo.queda() }))) cerrados++;
           } else {
             const objetivoHijo = lista.find(
               (proceso) =>
@@ -315,9 +339,16 @@ async function main() {
                 (raiz ? mismoInicio(proceso.inicioMs, raiz.inicioMs) : proceso.inicioMs >= inicioLanzamiento - 2000),
             );
             if (objetivoHijo) {
-              if (await cerrarProceso(hijo.pid)) cerrados++;
-              const resultado = await esperarQueMueran([objetivoHijo], { limiteMs: 5000 });
-              if (resultado.lista) lista = resultado.lista;
+              if (await cerrarProceso(hijo.pid, { limiteMs: plazo.queda() })) cerrados++;
+              const resultado = await esperarQueMueran([objetivoHijo], { limiteMs: 5000, plazo });
+              if (resultado.lista) {
+                anotar(resultado.lista);
+                dejarSiSiguen(resultado.vivos);
+              } else {
+                dejarRegistro(`no se pudo comprobar el cierre del comando: ${resultado.error.message}`);
+              }
+              // Si fallo, la de antes ya no sirve para cerrar por PID.
+              lista = resultado.lista;
             }
           }
         }
@@ -325,11 +356,9 @@ async function main() {
         // Ultima lista y descendientes registrados que sigan vivos. El comando
         // (la raiz) no se cierra aca: con tiempo agotado o una senal ya se cerro
         // arriba, y en una salida normal ya termino.
-        const todos = new Map(observados);
-        for (const proceso of lista || []) todos.set(`${proceso.pid}|${proceso.inicioMs}`, proceso);
-        const descendientes = descendientesConRaiz([...todos.values()]);
+        const descendientes = descendientesConRaiz([...observados.values()]);
 
-        const cerradosAhora = [];
+        const objetivos = [];
         if (lista) {
           for (const descendiente of descendientes) {
             if (esRaizRegistrada(descendiente)) continue;
@@ -339,17 +368,19 @@ async function main() {
                 mismoInicio(proceso.inicioMs, descendiente.inicioMs),
             );
             if (!vivo) continue;
-            if (await cerrarProceso(descendiente.pid)) {
+            objetivos.push(descendiente);
+            if (await cerrarProceso(descendiente.pid, { limiteMs: plazo.queda() })) {
               // El host de consola se cierra (sin job nadie mas lo haria), pero no
               // se cuenta: sale solo cuando muere su cliente. Si la lista final
               // fallo y el job lo cierra, si se cuenta (no se sabe que lo es).
               if (!esHostDeConsola(descendiente)) cerrados++;
-              cerradosAhora.push(descendiente);
             }
           }
         }
-        if (cerradosAhora.length > 0) {
-          await esperarQueMueran(cerradosAhora, { limiteMs: 4000 });
+        if (objetivos.length > 0) {
+          const resultado = await esperarQueMueran(objetivos, { limiteMs: 4000, plazo });
+          if (resultado.lista) dejarSiSiguen(resultado.vivos);
+          else dejarRegistro(`no se pudo comprobar el cierre: ${resultado.error.message}`);
         }
 
         // El job cierra lo que el observador no alcanzo a ver, tambien si fallo
@@ -360,7 +391,10 @@ async function main() {
           else cerrados += quedaban.length;
         }
 
-        if (!falloLista && archivo) {
+        if (conservarRegistro) {
+          // Con lo ultimo que se vio: si falta uno vivo, nadie lo encuentra despues.
+          await encolarEscritura();
+        } else if (archivo) {
           try {
             await borrarRegistro(archivo);
           } catch (error) {
@@ -385,14 +419,8 @@ async function main() {
         }
         salir(codigo);
       } catch (error) {
+        // No se sabe que quedo vivo: el registro no se borra.
         avisar(`error al terminar: ${error.message}`);
-        if (!falloLista && archivo) {
-          try {
-            await borrarRegistro(archivo);
-          } catch {
-            // Nada mas que hacer.
-          }
-        }
         salir(codigoProbable);
       }
     })();
