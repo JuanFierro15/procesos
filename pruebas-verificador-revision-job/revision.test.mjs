@@ -7,12 +7,14 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import {
   CON_LIMITE,
+  CON_LIMITE_EN_VENTANA,
   RAIZ,
   borrarEstado,
   crearEstado,
   dormir,
   durmiente,
   ejecutarArchivo,
+  entornoVentana,
   escribirScript,
   esperar,
   estaVivo,
@@ -476,13 +478,13 @@ setInterval(() => {}, 1000);
       const archivoPid = path.join(estado, 'comando.pid');
       const hijo = spawn(
         process.execPath,
-        [CON_LIMITE, '--', process.execPath, comando, archivoPid],
+        [...CON_LIMITE_EN_VENTANA, '--', process.execPath, comando, archivoPid],
         {
           env: {
             ...process.env,
             PROCESOS_ESTADO: estado,
             PROCESOS_POLL_MS: '200',
-            PROCESOS_PRUEBA_ESPERA_ASIGNAR_MS: '3000',
+            ...entornoVentana(estado),
             PROCESOS_PRUEBA_SIN_OBSERVADOR: '1',
           },
           stdio: ['ignore', 'pipe', 'pipe'],
@@ -510,17 +512,18 @@ setInterval(() => {}, 1000);
           return lanzadorPid !== null;
         }, { limiteMs: 20000, descripcion: 'que aparezca el lanzador' });
         vigilar(lanzadorPid);
-        const inicio = Date.now();
         assert.equal(await matarSolo(lanzadorPid), true, 'no se pudo matar al lanzador');
-        const codigo = await new Promise((resolver, rechazar) => {
+        await new Promise((resolver, rechazar) => {
           const limite = setTimeout(() => rechazar(new Error('con-limite no salio a tiempo')), 25000);
           hijo.on('close', (valor) => {
             clearTimeout(limite);
             resolver(valor);
           });
         });
-        const ms = Date.now() - inicio;
-        assert.ok(ms < 2500, `con-limite tardo ${ms} ms desde la muerte del lanzador: ${errores}`);
+        assert.ok(
+          existsSync(path.join(estado, 'termino-solo')),
+          `quedo un temporizador vivo y con-limite tuvo que forzar su salida: ${errores}`,
+        );
         // 1 s despues de que sale, la carpeta de estado no tiene registros.
         await dormir(1000);
         const registros = (await fsp.readdir(estado)).filter((nombre) =>
