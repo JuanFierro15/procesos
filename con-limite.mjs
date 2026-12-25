@@ -12,6 +12,7 @@ import {
   borrarRegistro,
   carpetaEstado,
   cerrarProceso,
+  crearObservados,
   crearPlazo,
   escribirRegistro,
   esHostDeConsola,
@@ -105,7 +106,7 @@ async function main() {
     process.stderr.write(`[con-limite] ${mensaje}\n`);
   };
 
-  const observados = new Map();
+  const { procesos: observados, agregarLista } = crearObservados();
   let hijo = null;
   let raiz = null;
   let inicioLanzamiento = null;
@@ -444,9 +445,8 @@ async function main() {
       : iniciarObservador({
           intervaloMs: pollMs,
           onLista(lista) {
+            agregarLista(lista, [raiz, provisional]);
             for (const proceso of lista) {
-              const clave = `${proceso.pid}|${proceso.inicioMs}`;
-              if (!observados.has(clave)) observados.set(clave, proceso);
               if (
                 hijo !== null &&
                 proceso.pid === hijo.pid &&
