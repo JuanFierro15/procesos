@@ -77,26 +77,29 @@ async function main() {
       if (await cerrarProceso(huerfano.pid)) cerradosOk++;
     }
 
-    let finales = null;
-    if (huerfanos.length > 0) {
-      const resultado = await esperarQueMueran(huerfanos, { limiteMs: 5000, intervaloMs: 200 });
-      finales = resultado.lista;
-    }
-
     let cerrados = cerradosOk;
-    if (finales) {
-      cerrados = huerfanos.filter(
-        (huerfano) =>
-          !finales.some(
-            (proceso) =>
-              proceso.pid === huerfano.pid && mismoInicio(proceso.inicioMs, huerfano.inicioMs),
-          ),
-      ).length;
+    let listaParaBorrar = procesos;
+    if (huerfanos.length > 0) {
+      // La lista de antes de cerrar ya no sirve: sin la de despues no se borra nada.
+      const { lista, error } = await esperarQueMueran(huerfanos, { limiteMs: 5000, intervaloMs: 200 });
+      listaParaBorrar = lista;
+      if (lista) {
+        cerrados = huerfanos.filter(
+          (huerfano) =>
+            !lista.some(
+              (proceso) =>
+                proceso.pid === huerfano.pid && mismoInicio(proceso.inicioMs, huerfano.inicioMs),
+            ),
+        ).length;
+      } else {
+        process.stderr.write(
+          `no se pudo listar procesos despues de cerrar; los registros quedan: ${error.message}\n`,
+        );
+      }
     }
 
     // Borrar los registros abandonados (tambien los que ya no tienen procesos vivos).
     // Nunca se borra el registro de un con-limite vivo ni un registro invalido.
-    const listaParaBorrar = finales || procesos;
     for (const registro of registros) {
       if (!listaParaBorrar) break;
       const conLimiteVivo = listaParaBorrar.some(

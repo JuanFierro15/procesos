@@ -41,6 +41,17 @@ Esta herramienta registra lo que lanza y cierra solo eso:
 - `lib/procesos.mjs` tiene la biblioteca compartida: lista procesos, los
   observa, arma el árbol, elige huérfanos y cierra.
 
+Un equipo nunca tiene cero procesos, así que una lista de procesos vacía es un
+error, igual que una consulta que falla. Si la consulta falla en menos de 5 s,
+se reintenta una sola vez. La primera tiene un límite de 30 s y el reintento, de
+10 s. Una consulta que no responde a tiempo no se reintenta.
+
+Cuando el comando acaba, vence el tiempo o llega una señal, `con-limite` termina
+en 30 s como máximo. Listar, cerrar y comprobar comparten un solo plazo de 18 s;
+el resto queda para el job, la salida y el log. Si no puede comprobar que todo se
+cerró, o algo sigue vivo, el registro queda para `huerfanos.mjs` y se avisa por
+los errores.
+
 ## Instalación
 
 Clona el repositorio (en esa ruta lo busca la skill `ciclo-verificado`; si no la usas, puede ir en cualquier carpeta):
@@ -112,14 +123,16 @@ node huerfanos.mjs --cerrar   # cierra y borra los registros abandonados
 node huerfanos.mjs --resumen  # una línea, para avisos
 ```
 
-- `huerfanos.mjs` lee los registros de `<estado>`, consulta la lista de procesos
-  una sola vez, imprime una línea por huérfano
+- `huerfanos.mjs` lee los registros de `<estado>`, consulta la lista de procesos,
+  imprime una línea por huérfano
   (`<pid> <nombre> <minutos> min <origen> <comando>`) y un total
   (`<n> procesos huerfanos`). No cierra nada.
 - `--cerrar` cierra con su árbol cada proceso de la lista, borra los registros
   abandonados (también los que ya no tienen procesos vivos) e imprime
   `cerrados: <n>`. Nunca borra el registro de un `con-limite` vivo ni un
-  registro inválido.
+  registro inválido. Si falla un listado, el de antes o el de después de cerrar,
+  no borra ningún registro y lo avisa por los errores; el siguiente `--cerrar`
+  los borra.
 - `--resumen` no imprime nada si no hay huérfanos. Si los hay, imprime una sola
   línea con el total, los nombres y el comando para cerrarlos.
 - Un argumento que no sea `--cerrar` ni `--resumen` termina con 2, sin listar ni
@@ -150,6 +163,10 @@ llevan más de `PROCESOS_EDAD_NAVEGADOR_MIN` minutos vivos.
 - `PROCESOS_PRUEBA_FALLA_LISTA`: solo para pruebas. Si vale `1`, la lista final
   de procesos de `con-limite` falla de forma simulada (el observador no se
   afecta), el registro queda para `huerfanos.mjs` y se avisa por los errores.
+- `PROCESOS_PRUEBA_LISTADO`: solo para pruebas. Lista separada por comas con lo
+  que pasa en cada consulta de procesos, en orden: `vacia` (devuelve `[]`),
+  `falla` (termina con código 1), `cuelga` (no responde) o `bien` (la real). Acabada la lista, todas son
+  reales. Un valor desconocido es un error. No afecta al observador de Windows.
 - `PROCESOS_PRUEBA_SIN_OBSERVADOR`: solo para pruebas. Si vale `1`,
   `con-limite` no arranca el observador, para que una prueba del job no pase
   porque el observador alcanzó a ver al intermediario.
@@ -185,8 +202,8 @@ llevan más de `PROCESOS_EDAD_NAVEGADOR_MIN` minutos vivos.
   como navegador headless.
 - En Linux y macOS, `huerfanos.mjs --cerrar`
   cierra cada proceso registrado, no su subárbol.
-- La falla de la lista de procesos solo se prueba de forma simulada, con
-  `PROCESOS_PRUEBA_FALLA_LISTA`.
+- Las fallas de la lista de procesos se prueban de forma simulada, con
+  `PROCESOS_PRUEBA_LISTADO` y `PROCESOS_PRUEBA_FALLA_LISTA`.
 
 ## Pruebas
 
