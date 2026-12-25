@@ -3,9 +3,7 @@
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { promises as fsp } from 'node:fs';
 import os from 'node:os';
-import path from 'node:path';
 import {
   LISTAS_PARA_OLVIDAR,
   armarArbol,
