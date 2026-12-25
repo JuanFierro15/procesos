@@ -3,9 +3,11 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import childProcess from 'node:child_process';
 import { promises as fsp } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
-import { crearPlazo, esWindows, esperarQueMueran, listarProcesos } from '../lib/procesos.mjs';
+import { cerrarProceso, crearPlazo, esWindows, esperarQueMueran, listarProcesos } from '../lib/procesos.mjs';
 import {
   CON_LIMITE,
   borrarEstado,
@@ -20,6 +22,7 @@ import {
   vigilar,
 } from './ayudas.mjs';
 
+const SIN_TIEMPO = { message: 'no queda tiempo para listar procesos' };
 const falla = (tarda) => ({ tarda, error: new Error('falla') });
 
 function reloj(...pasos) {
@@ -49,18 +52,18 @@ test('un plazo da lo que queda y nunca menos de 0', () => {
 
 test('el limite de un listado incluye el reintento', async () => {
   const casos = [
-    [9000, [9000, 5000]],
-    [40000, [30000, 10000]],
+    [9000, [9000, 5000], { message: 'falla' }],
+    [40000, [30000, 10000], { message: 'falla' }],
     // Al reintento no le queda nada: no se hace.
-    [4000, [4000]],
+    [4000, [4000], SIN_TIEMPO],
   ];
-  for (const [limiteMs, esperados] of casos) {
+  for (const [limiteMs, esperados, error] of casos) {
     const { limites, ...opciones } = reloj(falla(4000), falla(0));
-    await assert.rejects(listarProcesos({ ...opciones, limiteMs }), Error);
+    await assert.rejects(listarProcesos({ ...opciones, limiteMs }), error, `${limiteMs}`);
     assert.deepEqual(limites, esperados, `${limiteMs}`);
   }
   const { limites, ...opciones } = reloj(falla(0));
-  await assert.rejects(listarProcesos({ ...opciones, limiteMs: 0 }), /no queda tiempo para listar procesos/);
+  await assert.rejects(listarProcesos({ ...opciones, limiteMs: 0 }), SIN_TIEMPO);
   assert.deepEqual(limites, []);
 });
 
@@ -69,7 +72,27 @@ test('sin plazo que gastar, la espera devuelve que no lo sabe', async () => {
   const resultado = await esperarQueMueran(objetivos, { plazo: crearPlazo(0) });
   assert.equal(resultado.lista, null);
   assert.deepEqual(resultado.vivos, objetivos);
-  assert.match(resultado.error.message, /no queda tiempo/);
+  assert.equal(resultado.error.message, SIN_TIEMPO.message);
+});
+
+test('sin tiempo no se lanza taskkill', { skip: !esWindows() && 'solo Windows' }, async () => {
+  const original = childProcess.spawn;
+  const lanzados = [];
+  childProcess.spawn = (programa, ...resto) => {
+    lanzados.push(programa);
+    return original(programa, ...resto);
+  };
+  syncBuiltinESMExports();
+  try {
+    // Ningun sistema llega a este PID.
+    for (const limiteMs of [0, -1, NaN]) assert.equal(await cerrarProceso(2147483987, { limiteMs }), false);
+    assert.deepEqual(lanzados, []);
+    assert.equal(await cerrarProceso(2147483987, { limiteMs: 30000 }), false);
+    assert.deepEqual(lanzados, ['taskkill.exe']);
+  } finally {
+    childProcess.spawn = original;
+    syncBuiltinESMExports();
+  }
 });
 
 // Cada caso: que consulta falla y como, y lo que se avisa. Sin job, para que

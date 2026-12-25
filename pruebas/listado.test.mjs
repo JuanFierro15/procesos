@@ -35,6 +35,7 @@ import {
 
 const SOLO_WINDOWS = { skip: !esWindows() && 'solo Windows', timeout: 120000 };
 const VACIA = /la lista de procesos salio vacia/;
+const ERROR_VACIA = { message: 'la lista de procesos salio vacia' };
 
 afterEach(limpiarVigilados);
 
@@ -89,7 +90,7 @@ for (const plataforma of ['win32', 'linux']) {
     await conPlataforma(plataforma, async () => {
       for (const salida of ['', ' \r\n ', '[]', '[{"nombre":"sin pid"}]']) {
         const { limites, opciones } = guion({ salida }, { salida });
-        await assert.rejects(listarProcesos(opciones), VACIA, JSON.stringify(salida));
+        await assert.rejects(listarProcesos(opciones), ERROR_VACIA, JSON.stringify(salida));
         assert.equal(limites.length, 2);
       }
     });
@@ -155,7 +156,7 @@ test('C2: a los 4999 ms se reintenta y a los 5000 ya no', async () => {
   assert.equal(justo.limites.length, 1);
 
   const vacia = guion({ salida: '[]', tarda: 5000 }, sana);
-  await assert.rejects(listarProcesos(vacia.opciones), VACIA);
+  await assert.rejects(listarProcesos(vacia.opciones), ERROR_VACIA);
   assert.equal(vacia.limites.length, 1);
 });
 
