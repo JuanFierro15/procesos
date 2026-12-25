@@ -18,7 +18,7 @@ import {
   estaVivo,
   limpiarVigilados,
   registrosDe,
-  vigilar,
+  vigilarProceso,
 } from './ayudas.mjs';
 
 // Ningun sistema llega a estos PIDs: esos con-limite estan muertos.
@@ -40,9 +40,7 @@ function abandonado(estado, pid, descendientes) {
 }
 
 async function durmienteVigilado() {
-  const { pid } = durmiente();
-  vigilar(pid);
-  return buscarProceso(pid);
+  return vigilarProceso(durmiente().pid);
 }
 
 const pidsRegistrados = async (estado) =>

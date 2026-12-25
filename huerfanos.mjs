@@ -108,14 +108,13 @@ async function main() {
       );
       if (conLimiteVivo) continue;
       // El registro es lo unico que dice que esos procesos eran nuestros.
-      const vivos = registro.descendientes.filter(
-        (descendiente) =>
-          descendiente &&
-          listaParaBorrar.some(
-            (proceso) =>
-              proceso.pid === descendiente.pid &&
-              mismoInicio(proceso.inicioMs, descendiente.inicioMs),
-          ),
+      const vivos = listaParaBorrar.filter((proceso) =>
+        registro.descendientes.some(
+          (descendiente) =>
+            descendiente &&
+            descendiente.pid === proceso.pid &&
+            mismoInicio(descendiente.inicioMs, proceso.inicioMs),
+        ),
       );
       if (vivos.length > 0) {
         const cuales = vivos.map((vivo) => `${vivo.pid} ${vivo.nombre || ''}`.trim()).join(', ');
