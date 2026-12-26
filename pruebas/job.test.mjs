@@ -1038,7 +1038,8 @@ test(
       try {
         dormilon = durmiente();
         vigilar(dormilon.pid);
-        job = await iniciarJob({ ayudante: [process.execPath, falso, registro], plazoMs: 500 });
+        // Por encima del tope de abajo: esperar el plazo entero tambien falla.
+        job = await iniciarJob({ ayudante: [process.execPath, falso, registro], plazoMs: 2500 });
         assert.ok(job, 'iniciarJob devolvio null con el ayudante falso');
         vigilar(job.pid);
         const inicio = Date.now();
