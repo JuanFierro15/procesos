@@ -5,7 +5,10 @@ import assert from 'node:assert/strict';
 import childProcess, { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { syncBuiltinESMExports } from 'node:module';
-import { crearPropios, iniciarObservador } from '../lib/procesos.mjs';
+import { promises as fsp } from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { MARGEN_RELOJ_MS, crearPropios, iniciarObservador } from '../lib/procesos.mjs';
 import {
   CON_LIMITE,
   HUERFANOS,
@@ -530,27 +533,56 @@ async function corridaReal({ conJob }) {
   }
 }
 
-// Lanza un nieto desacoplado, imprime su PID y termina enseguida.
+// Lanza un nieto desacoplado, anota su PID y muere en el acto.
 const COMANDO_RAPIDO = `
 import { spawn } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
 const nieto = spawn(process.execPath, [process.argv[2]], { stdio: 'ignore', detached: true, windowsHide: true });
-nieto.unref();
-process.stdout.write('nieto ' + nieto.pid + '\\n', () => process.exit(0));
+writeFileSync(process.argv[3], String(nieto.pid));
+process.kill(process.pid, 'SIGKILL');
 `;
 
-// El nieto se reconoce por haber nacido mientras Node tenia abierto al comando.
-// Lo que las listas alcanzan a ver depende del momento, por eso se repite.
+// Atrasa Date.now() 15 ms, que con el atraso propio de Node no pasa del margen. Anota
+// cuanto paso desde el aviso de fin del comando hasta que se pidio la hora.
+const RELOJ_ATRASADO = `
+import childProcess from 'node:child_process';
+import { writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+const ahora = Date.now;
+let finMs = null;
+Date.now = () => {
+  if (finMs !== null) writeFileSync(ESPERA, String(performance.now() - finMs));
+  finMs = null;
+  return ahora() - 15;
+};
+const original = childProcess.spawn;
+childProcess.spawn = (programa, ...resto) => {
+  const hijo = original(programa, ...resto);
+  if (programa === process.execPath) hijo.once('exit', () => { finMs = performance.now(); });
+  return hijo;
+};
+syncBuiltinESMExports();
+`;
+
+// El nieto se reconoce por haber nacido mientras Node tenia abierto al comando. Sin
+// observador, la unica lista es la final. Se atrasa el reloj para que el resultado
+// no dependa de cuanto lo este en ese momento.
 test('sin job, se cierra el nieto de un comando que ninguna lista alcanzo a ver', { timeout: 180000 }, async () => {
   const estado = await crearEstado();
   try {
     const nieto = await escribirScript(estado, 'nieto.mjs', DUERME);
     const comando = await escribirScript(estado, 'rapido.mjs', COMANDO_RAPIDO);
+    const espera = path.join(estado, 'espera.txt');
+    const reloj = await escribirScript(estado, 'reloj.mjs', RELOJ_ATRASADO.replace('ESPERA', JSON.stringify(espera)));
+    const anotado = path.join(estado, 'nieto.pid');
     for (let vez = 1; vez <= 5; vez++) {
-      const resultado = await ejecutarArchivo(CON_LIMITE, ['--', process.execPath, comando, nieto], {
-        env: entorno(estado, { PROCESOS_POLL_MS: '50', PROCESOS_SIN_JOB: '1' }),
+      const resultado = await ejecutarArchivo('--import', [pathToFileURL(reloj).href, CON_LIMITE, '--', process.execPath, comando, nieto, anotado], {
+        env: entorno(estado, { PROCESOS_PRUEBA_SIN_OBSERVADOR: '1', PROCESOS_SIN_JOB: '1' }),
       });
-      assert.equal(resultado.codigo, 0, resultado.errores);
-      const pidNieto = Number(/^nieto (\d+)$/m.exec(resultado.salida)[1]);
+      assert.equal(resultado.codigo, 1, resultado.errores);
+      const esperaMs = Number(await fsp.readFile(espera, 'utf8'));
+      assert.ok(esperaMs >= MARGEN_RELOJ_MS, `vez ${vez}: la hora de fin se tomo a los ${esperaMs} ms`);
+      const pidNieto = Number(await fsp.readFile(anotado, 'utf8'));
       await vigilarProceso(pidNieto);
       assert.equal(await estaVivo(pidNieto), false, `vez ${vez}: el nieto ${pidNieto} sigue vivo`);
     }

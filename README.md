@@ -108,7 +108,9 @@ node con-limite.mjs [--minutos <n>] [--log <archivo>] [--etiqueta <texto>] -- <c
   sale con 130.
 - Mientras corre, guarda el registro `<estado>/<pid>-<inicioMs>.json` con su
   versión (`"version": 2`), el comando, la carpeta, la etiqueta y, en
-  `descendientes`, los procesos reconocidos que seguían vivos en la última lista. El
+  `descendientes`, los procesos reconocidos que seguían vivos en la última lista. Si
+  al terminar no se pudo comprobar el cierre, también los que informó el job con su
+  hora de inicio. El
   propio comando aparece cuando una lista lo trae. El registro se escribe de forma
   atómica y se borra al terminar.
 
@@ -247,7 +249,9 @@ Mira el listado y cierra a mano los que reconozcas como tuyos.
   En Windows con job no pasa: todo lo que nace dentro del job queda en el job.
 - En Windows sin job, si el reloj del sistema se cambia durante la corrida, la
   comparación de horas puede fallar: puede no reconocer a uno de la corrida o tomar
-  por suyo a otro.
+  por suyo a otro. Pasa lo mismo si la hora de Node se atrasa más de 20 ms respecto a
+  la de Windows. Con job, lo único que puede quedar vivo es el host de consola del
+  lanzador.
 - En Windows, dos procesos con el mismo PID que nacieron en el mismo milisegundo no
   se distinguen.
 - En Windows, lo que no nace del árbol del comando escapa al job: procesos

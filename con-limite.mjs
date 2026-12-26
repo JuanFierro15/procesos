@@ -8,6 +8,7 @@ import { createWriteStream } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  MARGEN_RELOJ_MS,
   VERSION_REGISTRO,
   borrarRegistro,
   carpetaEstado,
@@ -213,12 +214,16 @@ async function main() {
   const comprobarCierre = async (objetivos, que, plazo) => {
     if (objetivos.length === 0) return [];
     const { lista, vivos, error } = await esperarQueMueran(objetivos, { plazo });
+    // Un miembro del job que ninguna lista habia traido tambien va al registro. Si
+    // no se pudo listar, `vivos` son todos los objetivos.
+    for (const vivo of vivos) {
+      const visto = (lista || [...propios.propios.values()]).find((proceso) => mismaIdentidad(proceso, vivo));
+      propios.propios.set(vivo.pid, visto || vivo);
+    }
     if (!lista) {
       dejarRegistro(`no se pudo comprobar ${que}: ${error.message}`);
       return null;
     }
-    // Un miembro del job que ninguna lista habia traido tambien va al registro.
-    for (const { pid } of vivos) propios.propios.set(pid, lista.find((proceso) => proceso.pid === pid));
     dejarSiSiguen(vivos);
     return vivos;
   };
@@ -531,7 +536,12 @@ async function main() {
       hijo.on('exit', async (codigo) => {
         // Un lanzador descartado: el comando ya va en otro proceso.
         if (hijo !== este) return;
-        // Desde aca Node suelta su identificador y Windows puede reusar el PID.
+        // Al volver de este aviso Node suelta su identificador y Windows puede reusar
+        // el PID. Se espera antes lo que Date.now() puede ir atrasado, para que la
+        // hora no quede antes del fin: se perderian sus ultimos hijos.
+        if (process.platform === 'win32') {
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, MARGEN_RELOJ_MS);
+        }
         if (comando) comando.hastaMs = Date.now();
         // Fuera de la corrida solo se anota el codigo: finalizar lo usa para no
         // cerrar un PID que ya termino (y que Windows puede reusar).

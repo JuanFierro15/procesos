@@ -37,6 +37,19 @@ public static class Guardian {
 
   const uint CONSULTAR = 0x1000; // QUERY_LIMITED_INFORMATION
 
+  // Hora de inicio de un proceso abierto (100 ns desde 1601), o 0.
+  static long Inicio(IntPtr p) {
+    long inicio, fin, kernel, usuario;
+    return GetProcessTimes(p, out inicio, out fin, out kernel, out usuario) ? inicio : 0;
+  }
+
+  // Archivo que ejecuta un proceso abierto, sin la carpeta, o "".
+  static string Nombre(IntPtr p) {
+    var ruta = new StringBuilder(32768);
+    int largo = ruta.Capacity;
+    return QueryFullProcessImageName(p, 0, ruta, ref largo) ? Path.GetFileName(ruta.ToString()) : "";
+  }
+
   // PID del padre de un proceso abierto, o 0.
   static long Padre(IntPtr p) {
     var b = new Basica();
@@ -55,22 +68,31 @@ public static class Guardian {
     } finally { CloseHandle(p); }
   }
 
+  // Windows no cambia el padre de un proceso cuando ese padre muere: el host de una
+  // consola compartida puede nombrar a uno anterior con el mismo PID. Si nacio
+  // despues que el, con los dos abiertos, es su hijo.
+  static bool EsSuConsola(IntPtr h, IntPtr p, int pid) {
+    long inicio = Inicio(p);
+    return inicio > 0 && Inicio(h) > inicio && Padre(h) == pid
+      && Nombre(h).Equals("conhost.exe", StringComparison.OrdinalIgnoreCase);
+  }
+
   // El host de consola del asignado puede quedar fuera del job, y si se traba nadie
-  // mas lo cierra. Windows dice cual es, y se comprueba que sea su hijo. Nace un
-  // momento despues que el: se lo espera hasta medio segundo.
+  // mas lo cierra. Windows dice cual es, y se comprueba que sea el suyo: en la duda
+  // queda fuera. Nace un momento despues que el: se lo espera hasta medio segundo.
   static void AsignarConsola(IntPtr job, IntPtr p, int pid) {
     long conLimite = Padre(GetCurrentProcess());
     for (int i = 0; i < 50; i++) {
       if (i > 0) System.Threading.Thread.Sleep(10);
       // Mientras el proceso arranca, la consulta falla o da a quien lo lanzo.
       IntPtr host = IntPtr.Zero;
-      NtQueryInformationProcess(p, 49, ref host, IntPtr.Size, IntPtr.Zero); // ConsoleHostProcess
+      if (NtQueryInformationProcess(p, 49, ref host, IntPtr.Size, IntPtr.Zero) != 0) continue; // ConsoleHostProcess
       int pidHost = (int)(host.ToInt64() & 0x7FFFFFFC); // los 2 bits bajos son marcas
       if (pidHost == conLimite) continue;
       IntPtr h = OpenProcess(0x0101 | CONSULTAR, false, pidHost);
       if (h == IntPtr.Zero) continue;
       try {
-        if (Padre(h) != pid) continue;
+        if (!EsSuConsola(h, p, pid)) continue;
         AssignProcessToJobObject(job, h);
         return;
       } finally { CloseHandle(h); }
@@ -84,14 +106,11 @@ public static class Guardian {
     try {
       // Pudo morir despues de la consulta y dejar su PID a otro.
       bool dentro;
-      long inicio, fin, kernel, usuario;
       if (!IsProcessInJob(p, job, out dentro) || !dentro) return desconocido;
-      if (!GetProcessTimes(p, out inicio, out fin, out kernel, out usuario)) return desconocido;
-      var ruta = new StringBuilder(32768);
-      int largo = ruta.Capacity;
-      string nombre = QueryFullProcessImageName(p, 0, ruta, ref largo) ? Path.GetFileName(ruta.ToString()) : "";
-      // De FILETIME (100 ns desde 1601) a milisegundos desde 1970.
-      return "miembro " + pid + " " + (inicio - 116444736000000000L) / 10000 + " " + nombre;
+      long inicio = Inicio(p);
+      if (inicio == 0) return desconocido;
+      // De FILETIME a milisegundos desde 1970.
+      return "miembro " + pid + " " + (inicio - 116444736000000000L) / 10000 + " " + Nombre(p);
     } finally { CloseHandle(p); }
   }
 

@@ -4,7 +4,7 @@
 
 import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, promises as fsp } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -276,6 +276,62 @@ test('el host de consola del asignado queda en el job, ya exista o todavia no', 
   await Promise.all(Array.from({ length: 6 }, probar));
 });
 
+// P0 abre una consola, deja ahi a otro programa y termina. El host de esa consola
+// sigue diciendo que su padre es P0. Asignar con ese PID a quien la usa es lo que se
+// veria si Windows le diera al asignado el PID de P0.
+const CONSOLA_COMPARTIDA = `
+$ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition ([IO.File]::ReadAllText('GUARDIAN'))
+function llamar($nombre, $argumentos) {
+  [Guardian].GetMethod($nombre, [Reflection.BindingFlags]'NonPublic,Static').Invoke($null, $argumentos)
+}
+function abrir($id) { [Diagnostics.Process]::GetProcessById($id).Handle }
+$job = llamar 'CreateJobObject' @([IntPtr]::Zero, $null)
+[void](llamar 'AsignarConsola' @($job, (abrir USUARIO), [int]P0))
+'compartida: ' + (llamar 'Miembros' @(,$job))
+'suya: ' + (llamar 'EsSuConsola' @((abrir HOST), (abrir DUENO), [int]DUENO))
+'de otro PID: ' + (llamar 'EsSuConsola' @((abrir HOST), (abrir DUENO), [int]P0))
+'no es un host: ' + (llamar 'EsSuConsola' @((abrir DUENO), (abrir PRUEBA), [int]PRUEBA))
+`;
+
+test('el host de una consola compartida no entra en el job aunque el PID de su padre se repita', SOLO_WINDOWS, async () => {
+  await conEstado(async (estado) => {
+    const usuario = await escribirScript(estado, 'usuario.mjs', 'setTimeout(() => {}, 60000);\n');
+    // El primer texto entre comillas de start es un titulo.
+    const p0 = spawn('cmd.exe', ['/d', '/s', '/c', `"start "" /b "${process.execPath}" "${usuario}""`], {
+      stdio: 'ignore',
+      windowsHide: true,
+      windowsVerbatimArguments: true,
+    });
+    await new Promise((resolver) => p0.on('exit', resolver));
+    let quien = null;
+    await esperar(async () => (quien = (await procesos()).find((uno) => uno.ppid === p0.pid && uno.nombre === 'node.exe')), {
+      descripcion: 'el que se queda en la consola',
+    });
+    vigilar(quien.pid, quien.inicioMs);
+    const dueno = await vigilarProceso(durmiente().pid);
+    let hosts = [];
+    await esperar(
+      async () => {
+        const lista = await procesos();
+        hosts = [p0.pid, dueno.pid].map((pid) => lista.find((uno) => uno.ppid === pid && uno.nombre === 'conhost.exe'));
+        return hosts.every(Boolean);
+      },
+      { descripcion: 'los dos hosts de consola' },
+    );
+    assert.ok(hosts[0].inicioMs <= quien.inicioMs, 'el host ya existia');
+    const valores = { GUARDIAN: path.join(RAIZ, 'lib', 'guardian.cs'), USUARIO: quien.pid, P0: p0.pid, HOST: hosts[1].pid, DUENO: dueno.pid, PRUEBA: process.pid };
+    const guion = CONSOLA_COMPARTIDA.replace(/GUARDIAN|USUARIO|P0|HOST|DUENO|PRUEBA/g, (clave) => String(valores[clave]).replaceAll("'", "''"));
+    const archivo = await escribirScript(estado, 'consola.ps1', guion);
+    const { stdout, stderr } = spawnSync(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', archivo],
+      { encoding: 'utf8', windowsHide: true },
+    );
+    assert.deepEqual(lineasDe(stdout), ['compartida: ', 'suya: True', 'de otro PID: False', 'no es un host: False'], stderr);
+  });
+});
+
 test('descartar mata al ayudante sin cerrar a nadie, y repetirlo no hace nada', SOLO_WINDOWS, async () => {
   const job = await iniciarJob();
   const ajeno = await vigilarProceso(durmiente().pid);
@@ -495,12 +551,27 @@ test('un miembro del job que sigue vivo se avisa, queda en el registro y no se c
   });
 });
 
+test('con job, si no se puede comprobar el cierre, el registro nombra al que ninguna lista vio', SOLO_WINDOWS, async () => {
+  await conEstado(async (estado) => {
+    const corrida = await arrancar(estado, {
+      modo: 'intermediario',
+      extra: { PROCESOS_PRUEBA_SIN_OBSERVADOR: '1', PROCESOS_PRUEBA_LISTADO: 'bien,bien,falla,falla' },
+    });
+    await corrida.seguir();
+    assert.equal(await corrida.fin(), 3, corrida.errores);
+    assert.match(corrida.errores, /no se pudo comprobar el cierre: .*; el registro queda para huerfanos\.mjs/s);
+    const [registro] = await registrosDe(estado);
+    const { pid, inicioMs, nombre } = corrida.hijo;
+    assert.deepEqual(registro.datos.descendientes.filter((uno) => uno.pid === pid), [{ pid, inicioMs, nombre }]);
+  });
+});
+
 // Mientras el lanzador arranca, Windows da como host de su consola a con-limite. Si
 // el PID de quien creo a con-limite lo reuso el lanzador, comparar el padre no basta:
 // aqui se quita esa comparacion.
 test('con-limite nunca entra en su propio job', SOLO_WINDOWS, async () => {
   await conEstado(async (estado) => {
-    const copia = await copiaCon(estado, [['if (Padre(h) != pid) continue;', '']]);
+    const copia = await copiaCon(estado, [['if (!EsSuConsola(h, p, pid)) continue;', '']]);
     const corrida = await ejecutarArchivo(path.join(copia, 'con-limite.mjs'), ['--', process.execPath, '-e', 'process.exit(3)'], {
       env: entorno(estado),
     });
