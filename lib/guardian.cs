@@ -1,11 +1,15 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Runtime.InteropServices;
+using System.Text;
 
 // Sostiene un Job Object con KILL_ON_JOB_CLOSE. Protocolo por stdin/stdout:
 //   al arrancar:    "listo" | "error <win32>"
-//   "asignar <pid>" -> "ok" | "error <win32>"
-//   "cerrar"        -> "cerrados <pid,pid,...>" (termina el job) y sale
+//   "asignar <pid>" -> "ok" | "error <win32>"; 5 si no es hijo del mismo padre
+//   "cerrar"        -> una linea "miembro <pid> <inicioMs> <nombre>" por miembro
+//                      (inicio 0 si no se pudo abrir), "cerrados <pid,pid,...>"
+//                      (termina el job) y sale
 //   EOF             -> sale; al cerrarse el handle Windows mata a los miembros
 public static class Guardian {
   [StructLayout(LayoutKind.Sequential)] struct Basic {
@@ -22,6 +26,74 @@ public static class Guardian {
   [DllImport("kernel32.dll", SetLastError=true)] static extern bool TerminateJobObject(IntPtr j, uint code);
   [DllImport("kernel32.dll", SetLastError=true)] static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
   [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+  [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+  [DllImport("kernel32.dll", SetLastError=true)] static extern bool IsProcessInJob(IntPtr p, IntPtr j, out bool dentro);
+  [DllImport("kernel32.dll", SetLastError=true)] static extern bool GetProcessTimes(IntPtr p, out long inicio, out long fin, out long kernel, out long usuario);
+  [DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode)] static extern bool QueryFullProcessImageName(IntPtr p, int formato, StringBuilder ruta, ref int largo);
+  [StructLayout(LayoutKind.Sequential)] struct Basica {
+    public IntPtr Salida, Peb, Afinidad, Prioridad, Pid, Padre; }
+  [DllImport("ntdll.dll")] static extern int NtQueryInformationProcess(IntPtr p, int clase, ref Basica b, int largo, IntPtr ret);
+  [DllImport("ntdll.dll")] static extern int NtQueryInformationProcess(IntPtr p, int clase, ref IntPtr valor, int largo, IntPtr ret);
+
+  const uint CONSULTAR = 0x1000; // QUERY_LIMITED_INFORMATION
+
+  // PID del padre de un proceso abierto, o 0.
+  static long Padre(IntPtr p) {
+    var b = new Basica();
+    return NtQueryInformationProcess(p, 0, ref b, Marshal.SizeOf(typeof(Basica)), IntPtr.Zero) == 0 ? b.Padre.ToInt64() : 0;
+  }
+
+  static int Asignar(IntPtr job, int pid) {
+    IntPtr p = OpenProcess(0x0101 | CONSULTAR, false, pid); // SET_QUOTA | TERMINATE
+    if (p == IntPtr.Zero) return Marshal.GetLastWin32Error();
+    try {
+      long padre = Padre(p);
+      if (padre == 0 || padre != Padre(GetCurrentProcess())) return 5; // ERROR_ACCESS_DENIED
+      if (!AssignProcessToJobObject(job, p)) return Marshal.GetLastWin32Error();
+      AsignarConsola(job, p, pid);
+      return 0;
+    } finally { CloseHandle(p); }
+  }
+
+  // El host de consola del asignado puede quedar fuera del job, y si se traba nadie
+  // mas lo cierra. Windows dice cual es, y se comprueba que sea su hijo. Nace un
+  // momento despues que el: se lo espera hasta medio segundo.
+  static void AsignarConsola(IntPtr job, IntPtr p, int pid) {
+    long conLimite = Padre(GetCurrentProcess());
+    for (int i = 0; i < 50; i++) {
+      if (i > 0) System.Threading.Thread.Sleep(10);
+      // Mientras el proceso arranca, la consulta falla o da a quien lo lanzo.
+      IntPtr host = IntPtr.Zero;
+      NtQueryInformationProcess(p, 49, ref host, IntPtr.Size, IntPtr.Zero); // ConsoleHostProcess
+      int pidHost = (int)(host.ToInt64() & 0x7FFFFFFC); // los 2 bits bajos son marcas
+      if (pidHost == conLimite) continue;
+      IntPtr h = OpenProcess(0x0101 | CONSULTAR, false, pidHost);
+      if (h == IntPtr.Zero) continue;
+      try {
+        if (Padre(h) != pid) continue;
+        AssignProcessToJobObject(job, h);
+        return;
+      } finally { CloseHandle(h); }
+    }
+  }
+
+  static string Describir(IntPtr job, string pid) {
+    string desconocido = "miembro " + pid + " 0 ";
+    IntPtr p = OpenProcess(CONSULTAR, false, int.Parse(pid));
+    if (p == IntPtr.Zero) return desconocido;
+    try {
+      // Pudo morir despues de la consulta y dejar su PID a otro.
+      bool dentro;
+      long inicio, fin, kernel, usuario;
+      if (!IsProcessInJob(p, job, out dentro) || !dentro) return desconocido;
+      if (!GetProcessTimes(p, out inicio, out fin, out kernel, out usuario)) return desconocido;
+      var ruta = new StringBuilder(32768);
+      int largo = ruta.Capacity;
+      string nombre = QueryFullProcessImageName(p, 0, ruta, ref largo) ? Path.GetFileName(ruta.ToString()) : "";
+      // De FILETIME (100 ns desde 1601) a milisegundos desde 1970.
+      return "miembro " + pid + " " + (inicio - 116444736000000000L) / 10000 + " " + nombre;
+    } finally { CloseHandle(p); }
+  }
 
   static string Miembros(IntPtr job) {
     int len = 8 + IntPtr.Size * 4096;
@@ -35,7 +107,14 @@ public static class Guardian {
     } finally { Marshal.FreeHGlobal(buf); }
   }
 
-  static void Decir(string s) { Console.Out.Write(s + "\n"); Console.Out.Flush(); }
+  // En bytes: Console.Out usa la pagina de codigos de la consola, y cambiarla a
+  // UTF-8 puede poner un BOM delante de la primera linea.
+  static readonly Stream salida = Console.OpenStandardOutput();
+  static void Decir(string s) {
+    byte[] b = new UTF8Encoding(false).GetBytes(s + "\n");
+    salida.Write(b, 0, b.Length);
+    salida.Flush();
+  }
 
   public static void Correr() {
     IntPtr job = CreateJobObject(IntPtr.Zero, null);
@@ -52,12 +131,11 @@ public static class Guardian {
           Decir("error 87"); // ERROR_INVALID_PARAMETER: no se cae el ayudante
           continue;
         }
-        IntPtr p = OpenProcess(0x0101, false, pid); // SET_QUOTA | TERMINATE
-        if (p != IntPtr.Zero && AssignProcessToJobObject(job, p)) Decir("ok");
-        else Decir("error " + Marshal.GetLastWin32Error());
-        if (p != IntPtr.Zero) CloseHandle(p);
+        int error = Asignar(job, pid);
+        Decir(error == 0 ? "ok" : "error " + error);
       } else if (linea == "cerrar") {
         string antes = Miembros(job);
+        if (antes != "") foreach (string pid in antes.Split(',')) Decir(Describir(job, pid));
         TerminateJobObject(job, 1);
         Decir("cerrados " + antes);
         return;

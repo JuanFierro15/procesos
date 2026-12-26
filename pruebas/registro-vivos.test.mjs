@@ -3,8 +3,6 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { promises as fsp } from 'node:fs';
-import path from 'node:path';
 import { esWindows } from '../lib/procesos.mjs';
 import {
   HUERFANOS,
@@ -36,7 +34,7 @@ async function conEstado(accion) {
 }
 
 function abandonado(estado, pid, descendientes) {
-  return escribirRegistroFalso(estado, { pid, inicioMs: 1000, comando: 'x', etiqueta: 'x', descendientes });
+  return escribirRegistroFalso(estado, { version: 2, pid, inicioMs: 1000, comando: 'x', etiqueta: 'x', descendientes });
 }
 
 async function durmienteVigilado() {
@@ -48,15 +46,6 @@ const pidsRegistrados = async (estado) =>
 
 const cerrar = (estado, extra) => ejecutarArchivo(HUERFANOS, ['--cerrar'], { env: entorno(estado, extra) });
 
-// Un taskkill.exe que siempre falla, por delante del real en el PATH.
-async function entornoSinTaskkill(estado) {
-  const carpeta = path.join(estado, 'falso');
-  await fsp.mkdir(carpeta);
-  await fsp.copyFile(path.join(process.env.SystemRoot, 'System32', 'where.exe'), path.join(carpeta, 'taskkill.exe'));
-  const clave = Object.keys(process.env).find((nombre) => nombre.toUpperCase() === 'PATH');
-  return { [clave]: `${carpeta}${path.delimiter}${process.env[clave]}` };
-}
-
 test(
   'si un proceso no se deja cerrar, queda su registro, se avisa cual es y el siguiente --cerrar lo cierra',
   { skip: !esWindows() && 'solo Windows', timeout: 120000 },
@@ -67,7 +56,7 @@ test(
       await abandonado(estado, MUERTOS[1], [YA_NO_ESTA, vivo]);
       await abandonado(estado, MUERTOS[2], []);
 
-      const primero = await cerrar(estado, await entornoSinTaskkill(estado));
+      const primero = await cerrar(estado, { PROCESOS_PRUEBA_FALLA_CIERRE: '1' });
       assert.equal(primero.codigo, 0);
       assert.equal(primero.salida, 'cerrados: 0\n');
       assert.equal(primero.errores, `siguen vivos y su registro queda: ${vivo.pid} ${vivo.nombre}\n`);

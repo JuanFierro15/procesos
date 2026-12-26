@@ -1,19 +1,19 @@
 #!/usr/bin/env node
-// Lanza un comando con limite de tiempo opcional, registra el arbol de procesos
-// que va creando y, al terminar (bien, por tiempo o por una senal), cierra todo
-// lo que quede vivo de ese arbol. Nunca cierra procesos que no haya lanzado.
+// Lanza un comando con limite de tiempo opcional, registra los procesos que va
+// creando y, al terminar (bien, por tiempo o por una senal), cierra los que queden
+// vivos. Solo cierra lo que se comprobo que es de la corrida: en la duda, avisa.
 
 import { spawn } from 'node:child_process';
 import { createWriteStream } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  armarArbol,
+  VERSION_REGISTRO,
   borrarRegistro,
   carpetaEstado,
-  cerrarProceso,
-  crearObservados,
+  cerrarPorIdentidad,
   crearPlazo,
+  crearPropios,
   escribirRegistro,
   esHostDeConsola,
   esperarQueMueran,
@@ -21,7 +21,7 @@ import {
   iniciarObservador,
   intervaloPollMs,
   listarProcesos,
-  mismoInicio,
+  mismaIdentidad,
   nombreRegistro,
 } from './lib/procesos.mjs';
 
@@ -33,7 +33,7 @@ const LANZADOR = fileURLToPath(new URL('./lib/lanzador.mjs', import.meta.url));
 // Terminar tarda TOPE_MS como maximo. Listar, cerrar y esperar se reparten un
 // solo plazo, que acaba RESERVA_MS antes: lo que falta despues son el job (5 s),
 // la salida (3 s) y el log (2 s). El primer listado no puede gastarse el plazo:
-// tiene que quedar para cerrar el comando.
+// tiene que quedar para cerrar los procesos.
 const TOPE_MS = 30000;
 const RESERVA_MS = 12000;
 const PRIMER_LISTADO_MS = 9000;
@@ -106,53 +106,40 @@ async function main() {
     process.stderr.write(`[con-limite] ${mensaje}\n`);
   };
 
-  const { procesos: observados, agregarLista } = crearObservados();
+  const propios = crearPropios();
   let hijo = null;
-  let raiz = null;
-  let inicioLanzamiento = null;
+  // El proceso lanzado, como lo pide crearPropios: { pid, desdeMs, hastaMs }.
+  let comando = null;
   let codigoHijo = null;
   let fase = 'corriendo';
   let promesaFinal = null;
   let temporizador = null;
   let intervaloRegistro = null;
   let promesaEscritura = Promise.resolve();
-  let provisional = null;
   let job = null;
+  // Si el comando quedo dentro del job; `asignacion` es la promesa que lo decide.
+  let enJob = false;
+  let asignacion = null;
+  let conLanzador = false;
   let codigoComando = null;
   let esperaCodigo = null;
-  let cerrados = 0;
   let conservarRegistro = false;
   let archivo = null;
-  let inicioPropio = Date.now();
+  // Hasta leer la real. El arranque de este proceso queda a menos de 2 s de ella:
+  // con la hora de ahora, huerfanos.mjs podria darlo por muerto.
+  let inicioPropio = Math.round(performance.timeOrigin);
   let observador = null;
 
-  const esRaizRegistrada = (proceso) =>
-    Boolean(raiz) && proceso.pid === raiz.pid && mismoInicio(proceso.inicioMs, raiz.inicioMs);
-
-  // Descendientes del registro: el arbol observado mas el comando lanzado, que
-  // armarArbol deja afuera por ser la raiz. Va una sola vez: el proceso real si
-  // ya se vio, o el provisional del lanzamiento si todavia no aparece.
-  const descendientesConRaiz = (procesos) => {
-    if (!raiz) return [];
-    const descendientes = armarArbol({ raiz, procesos });
-    if (descendientes.some(esRaizRegistrada)) return descendientes;
-    const real = procesos.find((proceso) => proceso !== provisional && esRaizRegistrada(proceso));
-    const entrada = real || provisional;
-    if (entrada) descendientes.push(entrada);
-    return descendientes;
-  };
-
-  const escribirAhora = async () => {
-    const descendientes = descendientesConRaiz([...observados.values()]);
-    await escribirRegistro(estado, {
+  const escribirAhora = () =>
+    escribirRegistro(estado, {
+      version: VERSION_REGISTRO,
       pid: process.pid,
       inicioMs: inicioPropio,
       comando: comandoTexto,
       carpeta: process.cwd(),
       etiqueta: config.etiqueta,
-      descendientes,
+      descendientes: [...propios.propios.values()],
     });
-  };
 
   const encolarEscritura = () => {
     promesaEscritura = promesaEscritura
@@ -206,11 +193,8 @@ async function main() {
       }
     });
 
-  const anotar = (lista) => {
-    for (const proceso of lista) {
-      const clave = `${proceso.pid}|${proceso.inicioMs}`;
-      if (!observados.has(clave)) observados.set(clave, proceso);
-    }
+  const anotarFinal = (linea) => {
+    (flujoLog || process.stderr).write(`${linea}\n`);
   };
 
   const dejarRegistro = (motivo) => {
@@ -222,6 +206,72 @@ async function main() {
     if (vivos.length === 0) return;
     const cuales = vivos.map((vivo) => `${vivo.pid} ${vivo.nombre || ''}`.trim()).join(', ');
     dejarRegistro(`siguen vivos: ${cuales}`);
+  };
+
+  // Comprueba que los objetivos murieron. Devuelve los que siguen vivos, o null si
+  // no se pudo saber.
+  const comprobarCierre = async (objetivos, que, plazo) => {
+    if (objetivos.length === 0) return [];
+    const { lista, vivos, error } = await esperarQueMueran(objetivos, { plazo });
+    if (!lista) {
+      dejarRegistro(`no se pudo comprobar ${que}: ${error.message}`);
+      return null;
+    }
+    // Un miembro del job que ninguna lista habia traido tambien va al registro.
+    for (const { pid } of vivos) propios.propios.set(pid, lista.find((proceso) => proceso.pid === pid));
+    dejarSiSiguen(vivos);
+    return vivos;
+  };
+
+  // Mata al ayudante de un job donde el comando no quedo.
+  const soltarJob = async () => {
+    const vacio = job;
+    job = null;
+    await vacio.descartar();
+  };
+
+  // Decide solo el job: aca no se cierra a nadie mas. Las listas dicen cual es el
+  // host de consola, que no se cuenta porque sale solo cuando muere su cliente.
+  const cerrarConJob = async (lista, plazo) => {
+    const respondio = (await job.cerrar()) !== null;
+    if (!respondio) avisar('el job no respondio al cerrar');
+    // Sin respuesta se mato al ayudante y Windows cerro a los miembros, pero no se
+    // sabe cuales eran: se miran los reconocidos.
+    const vistos = [...propios.propios.values()];
+    const miembros = respondio ? job.miembros : vistos;
+    const vivos = await comprobarCierre(miembros.filter(({ inicioMs }) => inicioMs > 0), 'el cierre', plazo);
+    // Ahi solo se nombra al que la lista final traia vivo y ya no esta.
+    if (!respondio && !(lista && vivos)) return [];
+    return miembros.filter((miembro) => {
+      if (vivos && vivos.includes(miembro)) return false;
+      const visto = (lista || vistos).find((proceso) => mismaIdentidad(proceso, miembro));
+      // Uno que ninguna lista trae no tiene comando que mirar.
+      return visto ? !esHostDeConsola(visto) : miembro.nombre.toLowerCase() !== 'conhost.exe';
+    });
+  };
+
+  // Sin job, una sola pasada: el comando, con el identificador que Node tiene
+  // abierto, y los que reconocio crearPropios.
+  const cerrarSinJob = async (plazo) => {
+    const objetivos = [...propios.propios.values()];
+    const cerrados = [];
+    let que = 'el cierre';
+    if (comando && hijo.exitCode === null && hijo.signalCode === null && hijo.kill('SIGKILL')) {
+      que = 'el cierre del comando';
+      // Si ninguna lista lo trajo no se sabe su hora de inicio.
+      cerrados.push(
+        propios.propios.get(comando.pid) ||
+          { pid: comando.pid, nombre: path.basename(hijo.spawnfile), inicioMs: 0 },
+      );
+    }
+    const otros = objetivos.filter(({ pid }) => !comando || pid !== comando.pid);
+    const onAviso = (error) => avisar(`no se pudieron cerrar todos: ${error.message}`);
+    cerrados.push(...(await cerrarPorIdentidad(otros, { limiteMs: plazo.queda(), onAviso })));
+    const vivos = await comprobarCierre(objetivos, que, plazo);
+    // Sin job nadie mas cierra el host de consola, pero tampoco se cuenta.
+    return cerrados.filter(
+      (cerrado) => !(vivos && vivos.includes(cerrado)) && !esHostDeConsola(cerrado),
+    );
   };
 
   const listarSeguro = async (limiteMs) => {
@@ -317,79 +367,18 @@ async function main() {
           // La escritura fallo; el registro puede no existir.
         }
 
-        let lista = await listarSeguro(Math.min(PRIMER_LISTADO_MS, plazo.queda()));
-        if (lista) anotar(lista);
+        // Una asignacion a medias se espera: dice si decide el job o no.
+        if (asignacion) await asignacion;
+        if (job && !enJob) await soltarJob();
+
+        const lista = await listarSeguro(Math.min(PRIMER_LISTADO_MS, plazo.queda()));
+        if (lista) propios.agregarLista(lista, comando);
         else dejarRegistro('no se pudo listar procesos al terminar');
 
-        // Si mataron o vencieron al comando, cerrar su arbol. Nunca un PID que
-        // ya termino: Windows puede haberlo reusado apenas salio.
-        if (
-          motivo !== 'normal' &&
-          hijo &&
-          hijo.exitCode === null &&
-          hijo.signalCode === null
-        ) {
-          if (!lista) {
-            // Sin lista no se puede confirmar el inicio, pero Node mantiene
-            // reservado el PID del hijo mientras no lo recoja: es seguro.
-            if (codigoHijo === null && (await cerrarProceso(hijo.pid, { limiteMs: plazo.queda() }))) cerrados++;
-          } else {
-            const objetivoHijo = lista.find(
-              (proceso) =>
-                proceso.pid === hijo.pid &&
-                (raiz ? mismoInicio(proceso.inicioMs, raiz.inicioMs) : proceso.inicioMs >= inicioLanzamiento - 2000),
-            );
-            if (objetivoHijo) {
-              if (await cerrarProceso(hijo.pid, { limiteMs: plazo.queda() })) cerrados++;
-              const resultado = await esperarQueMueran([objetivoHijo], { limiteMs: 5000, plazo });
-              if (resultado.lista) {
-                anotar(resultado.lista);
-                dejarSiSiguen(resultado.vivos);
-              } else {
-                dejarRegistro(`no se pudo comprobar el cierre del comando: ${resultado.error.message}`);
-              }
-              // Si fallo, la de antes ya no sirve para cerrar por PID.
-              lista = resultado.lista;
-            }
-          }
-        }
-
-        // Ultima lista y descendientes registrados que sigan vivos. El comando
-        // (la raiz) no se cierra aca: con tiempo agotado o una senal ya se cerro
-        // arriba, y en una salida normal ya termino.
-        const descendientes = descendientesConRaiz([...observados.values()]);
-
-        const objetivos = [];
-        if (lista) {
-          for (const descendiente of descendientes) {
-            if (esRaizRegistrada(descendiente)) continue;
-            const vivo = lista.some(
-              (proceso) =>
-                proceso.pid === descendiente.pid &&
-                mismoInicio(proceso.inicioMs, descendiente.inicioMs),
-            );
-            if (!vivo) continue;
-            objetivos.push(descendiente);
-            if (await cerrarProceso(descendiente.pid, { limiteMs: plazo.queda() })) {
-              // El host de consola se cierra (sin job nadie mas lo haria), pero no
-              // se cuenta: sale solo cuando muere su cliente. Si la lista final
-              // fallo y el job lo cierra, si se cuenta (no se sabe que lo es).
-              if (!esHostDeConsola(descendiente)) cerrados++;
-            }
-          }
-        }
-        if (objetivos.length > 0) {
-          const resultado = await esperarQueMueran(objetivos, { limiteMs: 4000, plazo });
-          if (resultado.lista) dejarSiSiguen(resultado.vivos);
-          else dejarRegistro(`no se pudo comprobar el cierre: ${resultado.error.message}`);
-        }
-
-        // El job cierra lo que el observador no alcanzo a ver, tambien si fallo
-        // la lista. Devuelve los PID que seguian vivos.
-        if (job) {
-          const quedaban = await job.cerrar();
-          if (quedaban === null) avisar('el job no respondio al cerrar');
-          else cerrados += quedaban.length;
+        const cerrados = enJob ? await cerrarConJob(lista, plazo) : await cerrarSinJob(plazo);
+        for (const { pid, nombre, inicioMs } of cerrados) {
+          const inicioTexto = inicioMs > 0 ? new Date(inicioMs).toISOString() : 'desconocido';
+          anotarFinal(`[con-limite] cerrado pid=${pid} nombre=${nombre} inicio=${inicioTexto}`);
         }
 
         if (conservarRegistro) {
@@ -408,13 +397,11 @@ async function main() {
         const codigo = codigoProbable;
         const segundos = Math.max(0, Math.round((Date.now() - inicio) / 1000));
         if (motivo === 'tiempo') {
-          const linea = `[con-limite] tiempo agotado tras ${config.minutosTexto} min\n`;
-          if (flujoLog) flujoLog.write(linea);
-          else process.stderr.write(linea);
+          anotarFinal(`[con-limite] tiempo agotado tras ${config.minutosTexto} min`);
         }
         if (flujoLog) {
           flujoLog.write(
-            `[con-limite] fin codigo=${codigo} segundos=${segundos} cerrados=${cerrados}\n`,
+            `[con-limite] fin codigo=${codigo} segundos=${segundos} cerrados=${cerrados.length}\n`,
           );
           await cerrarLog();
         }
@@ -445,19 +432,11 @@ async function main() {
       : iniciarObservador({
           intervaloMs: pollMs,
           onLista(lista) {
-            agregarLista(lista, [raiz, provisional]);
-            for (const proceso of lista) {
-              if (
-                hijo !== null &&
-                proceso.pid === hijo.pid &&
-                inicioLanzamiento !== null &&
-                proceso.inicioMs >= inicioLanzamiento - 2000 &&
-                (raiz === null || raiz.inicioMs !== proceso.inicioMs)
-              ) {
-                raiz = { pid: proceso.pid, inicioMs: proceso.inicioMs };
-                encolarEscritura();
-              }
-            }
+            const visto = () => comando !== null && propios.propios.has(comando.pid);
+            const antes = visto();
+            propios.agregarLista(lista, comando);
+            // Apenas se ve el comando, sin esperar al registro periodico.
+            if (!antes && visto()) encolarEscritura();
           },
           onAviso(error) {
             avisar(`observador: ${error.message}`);
@@ -497,100 +476,100 @@ async function main() {
     return promesaFinal;
   }
 
-  const opcionesHijo = {
-    stdio: job ? ['pipe', 'pipe', 'pipe', 'pipe'] : ['ignore', 'pipe', 'pipe'],
-    windowsHide: true,
-  };
-  inicioLanzamiento = Date.now();
-  try {
-    if (job) {
-      hijo = spawn(process.execPath, [LANZADOR, ...config.comandoArgs], opcionesHijo);
-    } else if (config.comandoArgs.length === 1) {
-      hijo = spawn(config.comandoArgs[0], { ...opcionesHijo, shell: true });
-    } else {
-      hijo = spawn(config.comandoArgs[0], config.comandoArgs.slice(1), opcionesHijo);
-    }
-  } catch (error) {
-    avisar(`no se pudo lanzar el comando: ${error.message}`);
-    codigoHijo = 127;
-  }
-
-  // Enganchar todo justo despues del spawn: si el lanzador muere mientras se
-  // espera la asignacion, el exit no se puede perder.
-  if (hijo) {
-    if (hijo.stdin) {
-      hijo.stdin.on('error', () => {
-        // El lanzador murio antes de soltarlo: lo informa su exit.
-      });
-    }
-    hijo.stdout.pipe(destinoSalida, { end: false });
-    hijo.stderr.pipe(destinoErrores, { end: false });
-
-    const flujoFd = hijo.stdio ? hijo.stdio[3] : null;
-    if (flujoFd) {
-      let pendienteFd = '';
-      flujoFd.setEncoding('utf8');
-      flujoFd.on('error', () => {
-        // El lanzador ya no esta.
-      });
-      flujoFd.on('data', (trozo) => {
-        pendienteFd += trozo;
-        let corte;
-        while ((corte = pendienteFd.indexOf('\n')) !== -1) {
-          const linea = pendienteFd.slice(0, corte).replace(/\r$/, '');
-          pendienteFd = pendienteFd.slice(corte + 1);
-          procesarLineaFd(linea);
-        }
-      });
-    }
-
-    hijo.on('exit', async (codigo) => {
-      // Fuera de la corrida solo se anota el codigo: finalizar lo usa para no
-      // cerrar un PID que ya termino (y que Windows puede reusar).
-      if (fase !== 'corriendo') {
-        if (codigoHijo === null) codigoHijo = codigo === null ? 1 : codigo;
-        return;
+  // Con job, lanza al lanzador, que espera a que lo suelten; sin job, el comando.
+  const lanzar = () => {
+    const opcionesHijo = {
+      stdio: job ? ['pipe', 'pipe', 'pipe', 'pipe'] : ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+    };
+    const desdeMs = Date.now();
+    conLanzador = job !== null;
+    try {
+      if (conLanzador) {
+        hijo = spawn(process.execPath, [LANZADOR, ...config.comandoArgs], opcionesHijo);
+      } else if (config.comandoArgs.length === 1) {
+        hijo = spawn(config.comandoArgs[0], { ...opcionesHijo, shell: true });
+      } else {
+        hijo = spawn(config.comandoArgs[0], config.comandoArgs.slice(1), opcionesHijo);
       }
-      let final = codigo === null ? 1 : codigo;
-      if (job) {
-        const informado = await esperarCodigoInformado(1000);
+    } catch (error) {
+      avisar(`no se pudo lanzar el comando: ${error.message}`);
+      codigoHijo = 127;
+    }
+
+    // Enganchar todo justo despues del spawn: si el lanzador muere mientras se
+    // espera la asignacion, el exit no se puede perder.
+    if (hijo) {
+      if (hijo.stdin) {
+        hijo.stdin.on('error', () => {
+          // El lanzador murio antes de soltarlo: lo informa su exit.
+        });
+      }
+      hijo.stdout.pipe(destinoSalida, { end: false });
+      hijo.stderr.pipe(destinoErrores, { end: false });
+
+      const flujoFd = hijo.stdio ? hijo.stdio[3] : null;
+      if (flujoFd) {
+        let pendienteFd = '';
+        flujoFd.setEncoding('utf8');
+        flujoFd.on('error', () => {
+          // El lanzador ya no esta.
+        });
+        flujoFd.on('data', (trozo) => {
+          pendienteFd += trozo;
+          let corte;
+          while ((corte = pendienteFd.indexOf('\n')) !== -1) {
+            const linea = pendienteFd.slice(0, corte).replace(/\r$/, '');
+            pendienteFd = pendienteFd.slice(corte + 1);
+            procesarLineaFd(linea);
+          }
+        });
+      }
+
+      const este = hijo;
+      hijo.on('exit', async (codigo) => {
+        // Un lanzador descartado: el comando ya va en otro proceso.
+        if (hijo !== este) return;
+        // Desde aca Node suelta su identificador y Windows puede reusar el PID.
+        if (comando) comando.hastaMs = Date.now();
+        // Fuera de la corrida solo se anota el codigo: finalizar lo usa para no
+        // cerrar un PID que ya termino (y que Windows puede reusar).
         if (fase !== 'corriendo') {
-          // finalizar ya entro mientras se esperaba el codigo: solo se anota,
-          // sin avisar nada.
-          if (codigoHijo === null) codigoHijo = informado ? codigoComando : final;
+          if (codigoHijo === null) codigoHijo = codigo === null ? 1 : codigo;
           return;
         }
-        if (informado) {
-          final = codigoComando;
-        } else {
-          avisar('el comando termino sin informar su codigo (job cerrado desde fuera)');
-          if (final === 0) final = 1;
+        let final = codigo === null ? 1 : codigo;
+        if (conLanzador) {
+          const informado = await esperarCodigoInformado(1000);
+          if (hijo !== este) return;
+          if (fase !== 'corriendo') {
+            // finalizar ya entro mientras se esperaba el codigo: solo se anota,
+            // sin avisar nada.
+            if (codigoHijo === null) codigoHijo = informado ? codigoComando : final;
+            return;
+          }
+          if (informado) {
+            final = codigoComando;
+          } else {
+            avisar('el comando termino sin informar su codigo (job cerrado desde fuera)');
+            if (final === 0) final = 1;
+          }
         }
-      }
-      codigoHijo = final;
-      if (fase === 'corriendo') finalizar('normal');
-    });
-    hijo.on('error', (error) => {
-      avisar(`error del comando: ${error.message}`);
-      if (codigoHijo === null) codigoHijo = 127;
-      if (fase === 'corriendo') finalizar('normal');
-    });
-  }
+        codigoHijo = final;
+        if (fase === 'corriendo') finalizar('normal');
+      });
+      hijo.on('error', (error) => {
+        avisar(`error del comando: ${error.message}`);
+        if (codigoHijo === null) codigoHijo = 127;
+        if (fase === 'corriendo') finalizar('normal');
+      });
+    }
 
-  // Raiz provisional: el comando pudo terminar antes de la primera observacion.
-  // Con esto sus hijos se reconocen y se cierran igual.
-  if (hijo && Number.isInteger(hijo.pid) && hijo.pid > 0) {
-    raiz = { pid: hijo.pid, inicioMs: inicioLanzamiento };
-    provisional = {
-      pid: hijo.pid,
-      ppid: process.pid,
-      nombre: path.basename(config.comandoArgs[0]),
-      comando: comandoTexto,
-      inicioMs: inicioLanzamiento,
-    };
-    observados.set(`${provisional.pid}|${provisional.inicioMs}`, provisional);
-    encolarEscritura();
-  }
+    if (hijo && Number.isInteger(hijo.pid)) comando = { pid: hijo.pid, desdeMs, hastaMs: null };
+  };
+
+  const lanzadoMs = Date.now();
+  lanzar();
 
   // Registro periodico y limite de tiempo: se crean en el mismo tramo sincrono
   // del spawn, antes de cualquier await. Si finalizar entra durante la espera
@@ -601,7 +580,7 @@ async function main() {
   }, pollMs);
 
   if (config.minutos) {
-    const restante = Math.max(0, inicioLanzamiento + config.minutos * 60000 - Date.now());
+    const restante = Math.max(0, lanzadoMs + config.minutos * 60000 - Date.now());
     temporizador = setTimeout(() => {
       if (fase === 'corriendo') finalizar('tiempo');
     }, restante);
@@ -616,11 +595,20 @@ async function main() {
       });
     }
     if (fase === 'corriendo') {
-      const asignado = await job.asignar(hijo.pid);
-      if (!asignado) {
-        const respuesta = job.respuestaAsignacion || 'sin respuesta';
-        avisar(`no se pudo asignar el comando al job: ${respuesta}`);
-      }
+      asignacion = (async () => {
+        enJob = await job.asignar(hijo.pid);
+        if (enJob) return;
+        avisar(`no se pudo asignar el comando al job: ${job.respuestaAsignacion || 'sin respuesta'}`);
+        // Si no respondio, el lanzador pudo quedar adentro y va a morir con el job.
+        // Todavia no corrio nada: se lo descarta y se lanza el comando sin job.
+        const descartado = hijo;
+        hijo = null;
+        comando = null;
+        descartado.kill('SIGKILL');
+        await soltarJob();
+        if (fase === 'corriendo') lanzar();
+      })();
+      await asignacion;
     }
   }
 
