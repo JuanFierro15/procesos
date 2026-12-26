@@ -107,6 +107,20 @@ async function main() {
           proceso.pid === registro.pid && mismoInicio(proceso.inicioMs, registro.inicioMs),
       );
       if (conLimiteVivo) continue;
+      // El registro es lo unico que dice que esos procesos eran nuestros.
+      const vivos = listaParaBorrar.filter((proceso) =>
+        registro.descendientes.some(
+          (descendiente) =>
+            descendiente &&
+            descendiente.pid === proceso.pid &&
+            mismoInicio(descendiente.inicioMs, proceso.inicioMs),
+        ),
+      );
+      if (vivos.length > 0) {
+        const cuales = vivos.map((vivo) => `${vivo.pid} ${vivo.nombre || ''}`.trim()).join(', ');
+        process.stderr.write(`siguen vivos y su registro queda: ${cuales}\n`);
+        continue;
+      }
       try {
         await borrarRegistro(registro.archivo);
       } catch (error) {
