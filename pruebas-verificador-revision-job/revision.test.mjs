@@ -240,7 +240,8 @@ test(
       try {
         dormilon = durmiente();
         vigilar(dormilon.pid);
-        job = await iniciarJob({ ayudante: [process.execPath, falso, registro], plazoMs: 500 });
+        // Con holgura: aqui se mira el orden, no el plazo.
+        job = await iniciarJob({ ayudante: [process.execPath, falso, registro], plazoMs: 10000 });
         assert.ok(job, 'iniciarJob devolvio null');
         vigilar(job.pid);
         const inicio = Date.now();
@@ -248,7 +249,7 @@ test(
         const ms = Date.now() - inicio;
         assert.equal(asignado, true);
         assert.deepEqual(cerrados, [33]);
-        assert.ok(ms < 2000, `las dos promesas tardaron ${ms} ms`);
+        assert.ok(ms < 9000, `las dos promesas tardaron ${ms} ms`);
         const lineas = readFileSync(registro, 'utf8').trimEnd().split(/\r?\n/);
         assert.equal(lineas[0], `asignar ${dormilon.pid}`, `primera linea: ${lineas[0]}`);
         assert.equal(lineas[1], 'cerrar', `segunda linea: ${lineas[1]}`);

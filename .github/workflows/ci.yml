@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# En un PR, un push nuevo cancela la corrida anterior. En main corren todas.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  suite:
+    name: ${{ matrix.so }}
+    runs-on: ${{ matrix.so }}
+    timeout-minutes: 20
+    strategy:
+      # Que falle uno no esconde el resultado del otro.
+      fail-fast: false
+      matrix:
+        so: [windows-latest, ubuntu-latest]
+    steps:
+      # En Windows el runner trae core.autocrlf=true, que cambia los finales de línea.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: npm test
+        shell: bash

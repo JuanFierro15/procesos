@@ -132,7 +132,7 @@ test('V-C2: process.pid da true; durmiente vivo true, cerrado false dos veces', 
   }
 });
 
-test('V-C2: el PID de un cmd real lanzado a mano da true', async () => {
+test('V-C2: el PID de un cmd real lanzado a mano da true', { skip: process.platform !== 'win32' && 'solo Windows' }, async () => {
   // Un proceso real lanzado a mano, fuera de la ayuda durmiente().
   const { spawn } = childProcess;
   const ajeno = spawn('cmd.exe', ['/c', 'ping', '-n', '5', '127.0.0.1'], {

@@ -271,6 +271,8 @@ Mira el listado y cierra a mano los que reconozcas como tuyos.
 node --test "pruebas/**/*.test.mjs"
 ```
 
+En cada PR y en `main` las corre GitHub, en Windows y en Linux. En macOS no se prueba.
+
 Las pruebas usan una carpeta temporal en `PROCESOS_ESTADO` y
 `PROCESOS_EDAD_NAVEGADOR_MIN=1000000`, para no tocar el estado real ni los
 navegadores reales del equipo.
