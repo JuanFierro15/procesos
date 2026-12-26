@@ -350,6 +350,37 @@ for (const [caso, cambio, respuesta] of [
   });
 }
 
+// Si no se deja matar, Node lo avisa con un 'error' en ese mismo momento.
+test('un error del lanzador ya descartado no corta la corrida del comando', SOLO_WINDOWS, async () => {
+  await conEstado(async (estado) => {
+    const copia = await copiaCon(estado, [['int error = Asignar(job, pid);', 'int error = 5;']]);
+    const preparado = await escribirScript(estado, 'no-muere.mjs', `
+import childProcess from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
+const original = childProcess.spawn;
+childProcess.spawn = (programa, argumentos, opciones) => {
+  const hijo = original(programa, argumentos, opciones);
+  if (/lanzador\\.mjs$/.test(argumentos[0])) {
+    const matar = hijo.kill.bind(hijo);
+    hijo.kill = (senal) => { matar(senal); hijo.emit('error', new Error('kill EPERM')); return false; };
+  }
+  return hijo;
+};
+syncBuiltinESMExports();
+`);
+    const corrida = await arrancar(estado, {
+      node: ['--import', pathToFileURL(preparado).href, path.join(copia, 'con-limite.mjs')],
+    });
+    await corrida.registrado();
+    await corrida.seguir();
+    assert.equal(await corrida.fin(), 3, corrida.errores);
+    assert.deepEqual(lineasDe(corrida.errores), [
+      '[con-limite] no se pudo asignar el comando al job: error 5',
+      lineaDe(corrida.hijo),
+    ]);
+  });
+});
+
 test('una senal antes de la asignacion descarta el job y cierra al lanzador, que no llega a correr nada', SOLO_WINDOWS, async () => {
   await conEstado(async (estado) => {
     const pedido = path.join(estado, 'senal');
@@ -558,9 +589,10 @@ test('sin job, el comando que ninguna lista trajo no figura en el registro ni co
   });
 });
 
-// Hace parecer que un ajeno reuso el PID del comando para tener un hijo: lo lanza
-// apenas con-limite recibe el aviso de que el comando termino (antes nadie puede
-// tener ese PID), y en las listas le cambia el ppid.
+// Hace parecer que otro tuvo el PID del comando y dejo un hijo ajeno: lo lanza en
+// uno de los dos bordes y en las listas le cambia el ppid. Los bordes son mientras
+// se lanza el comando y apenas con-limite recibe el aviso de que termino; entre los
+// dos nadie mas puede tener ese PID.
 const PID_REUSADO = `
 import childProcess from 'node:child_process';
 import { writeFileSync } from 'node:fs';
@@ -573,25 +605,34 @@ childProcess.spawn = (programa, argumentos, opciones) => {
   if (cambio.pid > 0 && argumentos.at(-1).includes('Get-CimInstance')) {
     return original(process.execPath, ['-e', filtro, String(cambio.ppid), String(cambio.pid), ...argumentos], opciones);
   }
-  const hijo = original(programa, argumentos, opciones);
-  if (programa === process.execPath) {
-    hijo.once('exit', () => process.nextTick(() => {
-      cambio.ppid = hijo.pid;
-      const ajeno = original(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', detached: true, windowsHide: true });
-      ajeno.unref();
-      cambio.pid = ajeno.pid;
-      writeFileSync(AJENO, String(ajeno.pid));
-    }));
+  const lanzarAjeno = () => {
+    const ajeno = original(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', detached: true, windowsHide: true });
+    ajeno.unref();
+    cambio.pid = ajeno.pid;
+    writeFileSync(AJENO, String(ajeno.pid));
+  };
+  const esComando = programa === process.execPath;
+  if (esComando && MIENTRAS) {
+    // Que nazca claramente despues de la hora de antes de lanzar.
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+    lanzarAjeno();
   }
+  const hijo = original(programa, argumentos, opciones);
+  if (esComando) cambio.ppid = hijo.pid;
+  if (esComando && !MIENTRAS) hijo.once('exit', () => process.nextTick(lanzarAjeno));
   return hijo;
 };
 syncBuiltinESMExports();
 `;
 
-test('sin job, no se cierra al que cuelga del PID del comando pero nacio despues de su fin', SOLO_WINDOWS, async () => {
+for (const [cuando, mientras] of [['despues de su fin', 'false'], ['mientras se lanzaba', 'true']]) test(`sin job, no se cierra al que cuelga del PID del comando pero nacio ${cuando}`, SOLO_WINDOWS, async () => {
   await conEstado(async (estado) => {
     const archivo = path.join(estado, 'ajeno.pid');
-    const preparado = await escribirScript(estado, 'reusado.mjs', PID_REUSADO.replace('AJENO', JSON.stringify(archivo)));
+    const preparado = await escribirScript(
+      estado,
+      'reusado.mjs',
+      PID_REUSADO.replace('AJENO', JSON.stringify(archivo)).replaceAll('MIENTRAS', mientras),
+    );
     const corrida = await arrancar(estado, {
       node: ['--import', pathToFileURL(preparado).href, CON_LIMITE],
       extra: { PROCESOS_SIN_JOB: '1', PROCESOS_PRUEBA_SIN_OBSERVADOR: '1' },
@@ -603,6 +644,63 @@ test('sin job, no se cierra al que cuelga del PID del comando pero nacio despues
     assert.ok(ajeno, 'se cerro al ajeno');
     // El hijo de verdad si se cierra: la lista cambiada se leyo bien.
     assert.equal(corrida.errores, `${lineaDe(corrida.hijo)}\n`);
+  });
+});
+
+// Retiene la primera consulta del observador, que se pide antes de lanzar el
+// comando, y la entrega despues con lo que diga `tarde.json`. En Linux y macOS la
+// primera consulta es la de con-limite: se demora para que esa salga a tiempo.
+const LISTA_TARDE = `
+import childProcess from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
+const original = childProcess.spawn;
+const windows = process.platform === 'win32';
+const carpeta = CARPETA;
+const retenida = \`
+const { existsSync, readFileSync, writeFileSync } = require('node:fs');
+const [carpeta, windows] = process.argv.slice(1);
+const espera = setInterval(() => {
+  if (!existsSync(carpeta + '/tarde.json')) return;
+  clearInterval(espera);
+  const lista = JSON.parse(readFileSync(carpeta + '/tarde.json', 'utf8'));
+  const dePs = ({ pid, ppid, inicioMs, comando }) => [pid, ppid, String(new Date(inicioMs)).slice(0, 24), comando].join(' ');
+  console.log(windows ? JSON.stringify(lista) : lista.map(dePs).join(String.fromCharCode(10)));
+  writeFileSync(carpeta + '/entregada', '');
+  if (windows) setInterval(() => {}, 1000);
+}, 50);
+\`;
+let consultas = 0;
+childProcess.spawn = (programa, argumentos, opciones) => {
+  const retener = () => original(process.execPath, ['-e', retenida, carpeta, windows ? '1' : ''], opciones);
+  if (windows && programa === 'powershell.exe' && argumentos.at(-1).includes('ReadLine')) return retener();
+  if (programa === 'ps' && ++consultas === 1) return original('sh', ['-c', 'sleep 1; exec ps "$@"', 'sh', ...argumentos], opciones);
+  if (programa === 'ps' && consultas === 2) return retener();
+  return original(programa, argumentos, opciones);
+};
+syncBuiltinESMExports();
+`;
+
+test('sin job, una lista pedida antes de lanzar el comando no cuenta aunque llegue despues', { timeout: 120000 }, async () => {
+  await conEstado(async (estado) => {
+    const pedido = path.join(estado, 'senal');
+    const senal = await escribirScript(estado, 'senal.mjs', SENAL.replace('ARCHIVO', JSON.stringify(pedido)));
+    const tarde = await escribirScript(estado, 'tarde.mjs', LISTA_TARDE.replace('CARPETA', JSON.stringify(estado)));
+    const corrida = await arrancar(estado, {
+      node: ['--import', pathToFileURL(senal).href, '--import', pathToFileURL(tarde).href, CON_LIMITE],
+      extra: { PROCESOS_SIN_JOB: '1' },
+    });
+    // En esa lista el PID del comando era de otro, que era el padre del ajeno.
+    const comando = await buscarProceso(corrida.hijo.ppid);
+    const lista = [comando, { ...corrida.ajeno, ppid: comando.pid }];
+    await fsp.writeFile(path.join(estado, 'tarde.tmp'), JSON.stringify(lista));
+    await fsp.rename(path.join(estado, 'tarde.tmp'), path.join(estado, 'tarde.json'));
+    await esperar(async () => existsSync(path.join(estado, 'entregada')), { descripcion: 'que se entregue la lista' });
+    await new Promise((resolver) => setTimeout(resolver, 500));
+    await fsp.writeFile(pedido, '');
+    assert.equal(await corrida.fin(), 130, corrida.errores);
+    assert.equal(await vive(corrida.ajeno), true, 'se cerro al ajeno');
+    assert.equal(await vive(corrida.hijo), false);
+    assert.deepEqual(lineasDe(corrida.errores).sort(), [lineaDe(comando), lineaDe(corrida.hijo)].sort());
   });
 });
 

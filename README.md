@@ -140,8 +140,11 @@ corrida si:
   ahí el sistema cambia el padre de un proceso cuando el suyo muere; o
 - lo lanzó el propio comando, mientras el comando seguía vivo.
 
-Si un PID falta en una lista, o vuelve con otra hora, deja de ser de la corrida. Al
-terminar se cierra el comando y luego, en una sola pasada, los reconocidos. En
+Una lista pedida antes de lanzar el comando no cuenta, aunque llegue después: ahí su
+PID podía ser de otro. Si un PID falta en una lista, o vuelve con otra hora, deja de
+ser de la corrida.
+
+Al terminar se cierra el comando y luego, en una sola pasada, los reconocidos. En
 Windows se abre cada proceso, se compara su hora exacta y se termina ese mismo
 proceso; en los demás se compara con una lista recién tomada y se manda `SIGKILL`.
 Lo que siga vivo se avisa por su nombre y queda en el registro.
@@ -233,7 +236,8 @@ Mira el listado y cierra a mano los que reconozcas como tuyos.
 - Sin job (en Linux y macOS siempre) quedan vivos, sin que se pueda avisar cuáles
   son:
   - el proceso cuyo padre murió antes de que una lista los trajera vivos a los dos,
-    y todo lo que cuelgue de él. En Windows se salvan los hijos directos del comando;
+    y todo lo que cuelgue de él. En Windows se salvan los hijos directos del comando, menos el que
+    nazca en el instante del lanzamiento;
   - el que nace mientras se está cerrando a su padre;
   - el que faltó en una lista, si después su padre ya no está.
 

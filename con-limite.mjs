@@ -108,7 +108,7 @@ async function main() {
 
   const propios = crearPropios();
   let hijo = null;
-  // El proceso lanzado, como lo pide crearPropios: { pid, desdeMs, hastaMs }.
+  // El proceso lanzado, como lo pide crearPropios.
   let comando = null;
   let codigoHijo = null;
   let fase = 'corriendo';
@@ -371,8 +371,9 @@ async function main() {
         if (asignacion) await asignacion;
         if (job && !enJob) await soltarJob();
 
+        const pedidaMs = performance.now();
         const lista = await listarSeguro(Math.min(PRIMER_LISTADO_MS, plazo.queda()));
-        if (lista) propios.agregarLista(lista, comando);
+        if (lista) propios.agregarLista(lista, comando, pedidaMs);
         else dejarRegistro('no se pudo listar procesos al terminar');
 
         const cerrados = enJob ? await cerrarConJob(lista, plazo) : await cerrarSinJob(plazo);
@@ -431,10 +432,10 @@ async function main() {
       ? { detener() {} }
       : iniciarObservador({
           intervaloMs: pollMs,
-          onLista(lista) {
+          onLista(lista, pedidaMs) {
             const visto = () => comando !== null && propios.propios.has(comando.pid);
             const antes = visto();
-            propios.agregarLista(lista, comando);
+            propios.agregarLista(lista, comando, pedidaMs);
             // Apenas se ve el comando, sin esperar al registro periodico.
             if (!antes && visto()) encolarEscritura();
           },
@@ -559,13 +560,16 @@ async function main() {
         if (fase === 'corriendo') finalizar('normal');
       });
       hijo.on('error', (error) => {
+        if (hijo !== este) return;
         avisar(`error del comando: ${error.message}`);
         if (codigoHijo === null) codigoHijo = 127;
         if (fase === 'corriendo') finalizar('normal');
       });
     }
 
-    if (hijo && Number.isInteger(hijo.pid)) comando = { pid: hijo.pid, desdeMs, hastaMs: null };
+    if (hijo && Number.isInteger(hijo.pid)) {
+      comando = { pid: hijo.pid, desdeMs, lanzadoMs: Date.now(), existeMs: performance.now(), hastaMs: null };
+    }
   };
 
   const lanzadoMs = Date.now();

@@ -149,12 +149,12 @@ test('RV-C2: un proceso lanzado por fuera de con-limite mientras corre sigue viv
 // PID que reconoce la regla de Windows con una sola lista.
 function reconocidos(lista, comando) {
   const { propios, agregarLista } = crearPropios({ windows: true });
-  agregarLista(lista, comando);
+  agregarLista(lista, comando, 0);
   return [...propios.keys()].sort((a, b) => a - b);
 }
 
 test('RV-C2 unidad: se descartan los hijos del PID viejo aunque haya un arbol real en la misma lista', () => {
-  const comando = { pid: 10, desdeMs: 10000, hastaMs: null };
+  const comando = { pid: 10, desdeMs: 10000, lanzadoMs: 10000, existeMs: 0, hastaMs: null };
   const lista = [
     // Quedaron vivos de otro proceso con ese PID, muerto antes del lanzamiento.
     proceso(20, 10, 4000, 'node.exe', 'hijo-del-viejo'),
@@ -168,13 +168,13 @@ test('RV-C2 unidad: se descartan los hijos del PID viejo aunque haya un arbol re
 });
 
 test('RV-C2 unidad: el PID viejo queda fuera por 1 ms, sin tolerancia', () => {
-  const comando = { pid: 10, desdeMs: 10000, hastaMs: null };
+  const comando = { pid: 10, desdeMs: 10000, lanzadoMs: 10000, existeMs: 0, hastaMs: null };
   assert.deepEqual(reconocidos([proceso(10, 1, 9999), proceso(20, 10, 9999)], comando), []);
   assert.deepEqual(reconocidos([proceso(10, 1, 10000), proceso(20, 10, 10001)], comando), [10, 20]);
 });
 
 test('RV-C2 unidad: se reconoce a los hijos reales aunque el comando murio antes de observarse', () => {
-  const comando = { pid: 10, desdeMs: 10000, hastaMs: 10150 };
+  const comando = { pid: 10, desdeMs: 10000, lanzadoMs: 10000, existeMs: 0, hastaMs: 10150 };
   const lista = [
     proceso(20, 10, 10100, 'node.exe', 'hijo'),
     proceso(30, 20, 10200, 'node.exe', 'nieto'),

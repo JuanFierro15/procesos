@@ -49,11 +49,11 @@ test('edadNavegadorMs convierte minutos y usa 10 por defecto', () => {
 // PID que reconoce la regla tras ver las listas en orden.
 function reconocidos(comando, ...listas) {
   const { propios, agregarLista } = crearPropios({ windows: true });
-  for (const lista of listas) agregarLista(lista, comando);
+  for (const lista of listas) agregarLista(lista, comando, 0);
   return [...propios.keys()].sort((a, b) => a - b);
 }
 
-const COMANDO = { pid: 10, desdeMs: 1000, hastaMs: null };
+const COMANDO = { pid: 10, desdeMs: 1000, lanzadoMs: 1000, existeMs: 0, hastaMs: null };
 
 test('crearPropios sigue la cadena completa aunque el intermedio muera despues', () => {
   const antes = [proceso(10, 1, 1000), proceso(20, 10, 2000), proceso(30, 20, 3000), proceso(40, 99, 4000)];
@@ -95,7 +95,7 @@ test('crearPropios no cuenta un PID viejo ni a sus hijos', () => {
     proceso(20, 10, 4000),
     proceso(30, 20, 5000),
   ];
-  assert.deepEqual(reconocidos({ pid: 10, desdeMs: 10000, hastaMs: null }, lista), []);
+  assert.deepEqual(reconocidos({ pid: 10, desdeMs: 10000, lanzadoMs: 10000, existeMs: 0, hastaMs: null }, lista), []);
 });
 
 test('elegirHuerfanos toma los descendientes vivos de un registro abandonado', () => {

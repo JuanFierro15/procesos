@@ -37,7 +37,7 @@ const COMANDO = proceso(100, 4, 1000);
 const PADRE = proceso(104, 100, 2000);
 const HIJO = proceso(108, 104, 3000);
 const NIETO = proceso(112, 108, 4000);
-const LANZADO = { pid: 100, desdeMs: 1000, hastaMs: null };
+const LANZADO = { pid: 100, desdeMs: 1000, lanzadoMs: 1000, existeMs: 0, hastaMs: null };
 
 // Muestra listas sucesivas a la regla. Cada una dice los PID que reconoce.
 function regla({ windows = true, comando = { ...LANZADO } } = {}) {
@@ -46,7 +46,7 @@ function regla({ windows = true, comando = { ...LANZADO } } = {}) {
     propios,
     comando,
     ver(...lista) {
-      agregarLista(lista, comando);
+      agregarLista(lista, comando, 0);
       return [...propios.keys()].sort((a, b) => a - b);
     },
   };
@@ -97,6 +97,14 @@ test('el hijo del comando vale si nacio entre el lanzamiento y el aviso de su fi
   assert.deepEqual(regla().ver(SISTEMA, proceso(300, 100, 900000)), [300]);
 });
 
+test('el que nacio mientras se lanzaba el comando es hijo de quien tenia antes ese PID', () => {
+  const comando = { ...LANZADO, lanzadoMs: 1030 };
+  const ajenos = [proceso(300, 100, 1029), proceso(304, 300, 1040)];
+  assert.deepEqual(regla({ comando }).ver(SISTEMA, proceso(100, 4, 1029), ...ajenos), [100]);
+  assert.deepEqual(regla({ comando }).ver(SISTEMA, ...ajenos), []);
+  assert.deepEqual(regla({ comando }).ver(SISTEMA, proceso(300, 100, 1030)), [300]);
+});
+
 test('el comando vale con la misma regla: nacido antes del lanzamiento no es el', () => {
   for (const [inicioMs, esperado] of [[999, []], [1000, [100]], [4999, [100]], [5000, []]]) {
     const { ver } = regla({ comando: { ...LANZADO, hastaMs: 5000 } });
@@ -144,15 +152,25 @@ for (const [sistema, windows] of SISTEMAS) {
 
   test(`en ${sistema}, una lista vacia o fallida no cambia nada`, () => {
     const { propios, agregarLista } = crearPropios({ windows });
-    agregarLista([SISTEMA, COMANDO, PADRE], LANZADO);
-    for (const falla of [[], null, undefined]) agregarLista(falla, LANZADO);
+    agregarLista([SISTEMA, COMANDO, PADRE], LANZADO, 0);
+    for (const falla of [[], null, undefined]) agregarLista(falla, LANZADO, 0);
     assert.deepEqual([...propios.keys()], [100, 104]);
+  });
+
+  test(`en ${sistema}, no cuenta una lista pedida antes de que existiera el comando`, () => {
+    // El PID 100 era de otro, que ya murio, y 104 es su hijo.
+    const comando = { ...LANZADO, existeMs: 50 };
+    for (const [pedidaMs, esperado] of [[49.9, []], [50, [100, 104]], [51, [100, 104]], [undefined, []]]) {
+      const { propios, agregarLista } = crearPropios({ windows });
+      agregarLista([SISTEMA, COMANDO, PADRE], comando, pedidaMs);
+      assert.deepEqual([...propios.keys()], esperado, `${pedidaMs}`);
+    }
   });
 
   test(`en ${sistema}, no se reconoce a nadie sin el comando`, () => {
     const { propios, agregarLista } = crearPropios({ windows });
     agregarLista([SISTEMA, COMANDO, PADRE]);
-    agregarLista([SISTEMA, COMANDO, PADRE], null);
+    agregarLista([SISTEMA, COMANDO, PADRE], null, 0);
     assert.equal(propios.size, 0);
   });
 }
@@ -221,6 +239,9 @@ function crearAzar(semilla) {
 // corrida. Los PID salen de un conjunto chico, y entre dos listas nacen y mueren
 // procesos que ninguna trae. Aca nadie recibe un PID en el mismo ms en que se
 // libera; en Linux y macOS, donde las horas van por segundos, pasan 3 s.
+//
+// Las listas tardan hasta 8 s en llegar, asi que llegan en desorden y algunas se
+// pidieron antes de que existiera el comando, que nace con un PID ya usado.
 function correrEquipo(semilla, windows) {
   const azar = crearAzar(semilla);
   const entero = (n) => Math.floor(azar() * n);
@@ -250,15 +271,19 @@ function correrEquipo(semilla, windows) {
     for (const otro of vivos.values()) if (otro.proceso.ppid === pid) otro.proceso = { ...otro.proceso, ppid: 1 };
   };
 
-  for (let i = 0; i < 4; i++) {
-    nacer(null, false);
-    ahora += 1 + entero(50);
-  }
-  const lanzado = nacer(null, true);
-  const comando = { pid: lanzado.proceso.pid, desdeMs: lanzado.proceso.inicioMs, hastaMs: null };
+  let lanzado = null;
+  let comando = null;
+  let desdeMs = 0;
+  let enCamino = [];
   const { propios, agregarLista } = crearPropios({ windows });
-  const cuenta = { ajenos: 0, reconocidos: 0, trampas: 0 };
-  for (let paso = 0; paso < 400; paso++) {
+  const cuenta = { ajenos: 0, reconocidos: 0, trampas: 0, viejas: 0 };
+  for (let paso = 0; paso < 460; paso++) {
+    // Mientras se lanza el comando siguen naciendo y muriendo otros.
+    if (paso === 55) desdeMs = ahora;
+    if (paso >= 60 && comando === null) {
+      lanzado = nacer(null, true);
+      if (lanzado) comando = { pid: lanzado.proceso.pid, desdeMs, lanzadoMs: ahora, existeMs: ahora, hastaMs: null };
+    }
     ahora += 1 + entero(azar() < 0.05 ? 4000 : 40);
     const suerte = azar();
     if (suerte < 0.45) {
@@ -270,24 +295,33 @@ function correrEquipo(semilla, windows) {
       // Hasta que Node avisa, nadie recibe el PID del comando.
       if (muerto === lanzado && !vivos.has(comando.pid)) libreDesde.set(comando.pid, Infinity);
     }
-    if (comando.hastaMs === null && !vivos.has(comando.pid) && azar() < 0.3) {
+    if (comando && comando.hastaMs === null && !vivos.has(comando.pid) && azar() < 0.3) {
       ahora += 1;
       comando.hastaMs = ahora;
       libreDesde.set(comando.pid, ahora + (windows ? 0 : 3000));
     }
-    if (azar() < 0.6) continue;
-    // Algunas listas fallan y otras vienen sin un proceso.
-    const falta = azar() < 0.05 ? entero(vivos.size) : -1;
-    const lista = azar() < 0.05 ? [] : [...vivos.values()].filter((_, i) => i !== falta);
-    agregarLista(lista.map((vivo) => vivo.proceso), comando);
-    if (lista.length === 0) continue;
-    for (const { proceso: visto, nuestro } of lista) {
-      if (propios.has(visto.pid)) cuenta[nuestro ? 'reconocidos' : 'ajenos']++;
-      // Un ajeno cuyo ppid fue de uno de la corrida.
-      else if (!nuestro && fueNuestro.has(visto.ppid)) cuenta.trampas++;
+    if (azar() < 0.4) {
+      // Algunas listas fallan y otras vienen sin un proceso.
+      const falta = azar() < 0.05 ? entero(vivos.size) : -1;
+      const lista = azar() < 0.05 ? [] : [...vivos.values()].filter((_, i) => i !== falta).map((vivo) => ({ ...vivo }));
+      enCamino.push({ lista, pedidaMs: ahora, llegaMs: ahora + (azar() < 0.7 ? 0 : entero(8000)) });
     }
-    for (const pid of propios.keys()) {
-      assert.ok(lista.some((vivo) => vivo.proceso.pid === pid), `semilla ${semilla}: ${pid} no esta en la lista`);
+    const llegan = enCamino.filter(({ llegaMs }) => llegaMs <= ahora).sort((a, b) => a.llegaMs - b.llegaMs);
+    enCamino = enCamino.filter(({ llegaMs }) => llegaMs > ahora);
+    for (const { lista, pedidaMs } of llegan) {
+      agregarLista(lista.map((vivo) => vivo.proceso), comando, pedidaMs);
+      if (lista.length === 0) continue;
+      const vieja = comando !== null && pedidaMs < comando.existeMs;
+      // Las que traen vivo a otro con el PID del comando.
+      if (vieja && lista.some((vivo) => vivo.proceso.pid === comando.pid)) cuenta.viejas++;
+      for (const { proceso: visto, nuestro } of lista) {
+        if (propios.get(visto.pid) === visto) cuenta[nuestro ? 'reconocidos' : 'ajenos']++;
+        // Un ajeno cuyo ppid fue de uno de la corrida.
+        else if (!nuestro && fueNuestro.has(visto.ppid)) cuenta.trampas++;
+      }
+      for (const [pid, propio] of propios) {
+        assert.ok(vieja || lista.some((vivo) => vivo.proceso === propio), `semilla ${semilla}: ${pid} no esta en la lista`);
+      }
     }
   }
   return cuenta;
@@ -295,7 +329,7 @@ function correrEquipo(semilla, windows) {
 
 for (const [sistema, windows] of SISTEMAS) {
   test(`al azar, en ${sistema} no se reconoce ningun ajeno`, () => {
-    const total = { ajenos: 0, reconocidos: 0, trampas: 0 };
+    const total = { ajenos: 0, reconocidos: 0, trampas: 0, viejas: 0 };
     for (let semilla = 1; semilla <= 400; semilla++) {
       const cuenta = correrEquipo(semilla, windows);
       assert.equal(cuenta.ajenos, 0, `semilla ${semilla}`);
@@ -304,6 +338,7 @@ for (const [sistema, windows] of SISTEMAS) {
     // Las corridas pasan por los casos que importan.
     assert.ok(total.reconocidos > 10000, JSON.stringify(total));
     assert.ok(total.trampas > 3000, JSON.stringify(total));
+    assert.ok(total.viejas > 100, JSON.stringify(total));
   });
 }
 
