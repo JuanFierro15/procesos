@@ -34,6 +34,7 @@ import {
 } from './ayudas.mjs';
 
 const SOLO_WINDOWS = { skip: !esWindows() && 'solo Windows', timeout: 180000 };
+const EN_TODOS = { timeout: 180000 };
 
 afterEach(limpiarVigilados);
 
@@ -173,7 +174,7 @@ for (const [variante, conJob, extra] of [
     ['por tiempo', 124, conJob ? 2 : 1],
     ['por una senal', 130, conJob ? 2 : 1],
   ]) {
-    test(`${variante}, ${motivo} se cierra al hijo y no al ajeno, y el log dice a quien`, SOLO_WINDOWS, async () => {
+    test(`${variante}, ${motivo} se cierra al hijo y no al ajeno, y el log dice a quien`, conJob ? SOLO_WINDOWS : EN_TODOS, async () => {
       await conEstado(async (estado) => {
         const log = path.join(estado, 'log.txt');
         const pedido = path.join(estado, 'senal');
@@ -184,6 +185,8 @@ for (const [variante, conJob, extra] of [
           node: ['--import', pathToFileURL(senal).href, CON_LIMITE],
           extra,
         });
+        // En Linux y macOS al hijo hay que verlo antes de que muera su padre.
+        if (!esWindows()) await corrida.registrado();
         if (codigo === 3) await corrida.seguir();
         if (codigo === 130) await fsp.writeFile(pedido, '');
         assert.equal(await corrida.fin(), codigo, corrida.errores);
@@ -198,13 +201,16 @@ for (const [variante, conJob, extra] of [
     });
   }
 
-  test(`${variante} y sin --log, los cerrados salen por los errores`, SOLO_WINDOWS, async () => {
+  test(`${variante} y sin --log, los cerrados salen por los errores`, conJob ? SOLO_WINDOWS : EN_TODOS, async () => {
     await conEstado(async (estado) => {
       const corrida = await arrancar(estado, { modo: conJob ? 'intermediario' : 'directo', extra });
+      if (!esWindows()) await corrida.registrado();
       await corrida.seguir();
       assert.equal(await corrida.fin(), 3);
       assert.equal(corrida.errores, `${lineaDe(corrida.hijo)}\n`);
       assert.equal(corrida.salida, '');
+      assert.equal(await vive(corrida.hijo), false);
+      assert.equal(await vive(corrida.ajeno), true);
     });
   });
 }
@@ -548,7 +554,7 @@ test('con job y sin lista final, el host de consola se reconoce por su nombre', 
   });
 });
 
-test('sin job, si falla la lista final se cierra a los ya reconocidos y quedan en el registro', SOLO_WINDOWS, async () => {
+test('sin job, si falla la lista final se cierra a los ya reconocidos y quedan en el registro', EN_TODOS, async () => {
   await conEstado(async (estado) => {
     const log = path.join(estado, 'log.txt');
     const corrida = await arrancar(estado, {
@@ -567,7 +573,7 @@ test('sin job, si falla la lista final se cierra a los ya reconocidos y quedan e
   });
 });
 
-test('sin job, el comando que ninguna lista trajo no figura en el registro ni con hora en el log', SOLO_WINDOWS, async () => {
+test('sin job, el comando que ninguna lista trajo no figura en el registro ni con hora en el log', EN_TODOS, async () => {
   await conEstado(async (estado) => {
     const log = path.join(estado, 'log.txt');
     const corrida = await arrancar(estado, {
@@ -580,7 +586,7 @@ test('sin job, el comando que ninguna lista trajo no figura en el registro ni co
     assert.equal(await corrida.fin(), 124, corrida.errores);
     const cerrados = await leerLog(log, 124);
     assert.equal(cerrados.length, 1);
-    assert.match(cerrados[0], /cerrado pid=\d+ nombre=node\.exe inicio=desconocido$/);
+    assert.match(cerrados[0], esWindows() ? / nombre=node\.exe inicio=desconocido$/ : / nombre=node inicio=desconocido$/);
     assert.notEqual(Number(/pid=(\d+)/.exec(cerrados[0])[1]), corrida.hijo.pid);
     const [registro] = await registrosDe(estado);
     assert.deepEqual(registro.datos.descendientes, []);

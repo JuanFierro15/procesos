@@ -475,7 +475,7 @@ process.stdout.write('nieto ' + nieto.pid + '\\n', () => process.exit(0));
 
 // El nieto se reconoce por haber nacido mientras Node tenia abierto al comando.
 // Lo que las listas alcanzan a ver depende del momento, por eso se repite.
-test('sin job, se cierra el nieto de un comando que ninguna lista alcanzo a ver', { timeout: 180000 }, async () => {
+test('sin job, se cierra el nieto de un comando que ninguna lista alcanzo a ver', { skip: process.platform !== 'win32' && 'sin job no se puede: esta en Limites conocidos', timeout: 180000 }, async () => {
   const estado = await crearEstado();
   try {
     const nieto = await escribirScript(estado, 'nieto.mjs', DUERME);

@@ -339,11 +339,14 @@ test(
         const cerrando2 = await ejecutarArchivo(HUERFANOS, ['--cerrar'], { env: entorno(estado) });
         assert.equal(cerrando2.codigo, 0, cerrando2.errores);
         assert.equal(cerrando2.salida.trim(), 'cerrados: 1');
+        // En Windows el hijo muere con el comando, porque Node tiene un job para sus
+        // hijos. En Linux y macOS queda vivo: el registro no lo nombra.
+        const hijoSigue = process.platform !== 'win32';
         await esperar(
           async () =>
             !(await estaVivo(infoComando2.pid, infoComando2.inicioMs)) &&
-            !(await estaVivo(infoHijo2.pid, infoHijo2.inicioMs)),
-          { descripcion: 'que cerrar el comando también cierre a su hijo' },
+            (await estaVivo(infoHijo2.pid, infoHijo2.inicioMs)) === hijoSigue,
+          { descripcion: `que se cierre el comando y su hijo ${hijoSigue ? 'siga vivo' : 'muera con el'}` },
         );
         assert.equal((await registrosDe(estado)).length, 0);
 

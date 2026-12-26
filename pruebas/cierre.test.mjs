@@ -30,6 +30,7 @@ import {
 } from './ayudas.mjs';
 
 const SOLO_WINDOWS = { skip: !esWindows() && 'solo Windows', timeout: 120000 };
+const EN_TODOS = { timeout: 120000 };
 
 afterEach(limpiarVigilados);
 
@@ -102,7 +103,7 @@ test('en Windows, si un PID viene con dos horas solo cuenta la que era', SOLO_WI
   assert.deepEqual(await vivosDe([uno]), []);
 });
 
-test('no cierra a los hijos del que cierra', SOLO_WINDOWS, async () => {
+test('no cierra a los hijos del que cierra', EN_TODOS, async () => {
   const script =
     "const h = require('child_process').spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], " +
     "{ detached: true, stdio: 'ignore', windowsHide: true }); h.unref(); console.log(h.pid); setInterval(()=>{},1000)";
