@@ -3,8 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
-import { durmiente, estaVivo, esperarCierre, matarArbol, matarSolo } from '../pruebas/ayudas.mjs';
-import { cerrarProceso } from '../lib/procesos.mjs';
+import { cerrarProceso, durmiente, estaVivo, esperarCierre, matarArbol, matarSolo } from '../pruebas/ayudas.mjs';
 
 const require = createRequire(import.meta.url);
 const childProcess = require('node:child_process');

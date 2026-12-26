@@ -5,13 +5,13 @@ import assert from 'node:assert/strict';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 import {
   buscarProceso,
+  cerrarProceso,
   durmiente,
   esperarCierre,
   estaVivo,
   listarConReintento,
   matarSolo,
 } from './ayudas.mjs';
-import { cerrarProceso } from '../lib/procesos.mjs';
 
 const require = createRequire(import.meta.url);
 const childProcess = require('node:child_process');

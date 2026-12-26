@@ -150,6 +150,7 @@ test(
 
 test('VC2: elegirHuerfanos con el comando vivo de un registro abandonado, en el borde de 2 s', () => {
   const registro = () => ({
+    version: 2,
     pid: 100,
     inicioMs: 1000,
     comando: 'node con-limite.mjs -- node largo.mjs',
@@ -160,25 +161,20 @@ test('VC2: elegirHuerfanos con el comando vivo de un registro abandonado, en el 
   });
   const opciones = { ahoraMs: 1000000, edadNavegadorMs: 60000000000 };
 
-  // El con-limite ya no vive y el PID del comando vive con otro inicio a
-  // exactamente 2 s: se devuelve con el origen del registro.
-  const limiteExacto = elegirHuerfanos({
-    registros: [registro()],
-    procesos: [{ pid: 200, ppid: 100, nombre: 'node.exe', comando: 'node largo.mjs', inicioMs: 7000 }],
-    ...opciones,
-  });
-  assert.deepEqual(
-    limiteExacto.map((item) => [item.pid, item.origen]),
-    [[200, 'vc2']],
-  );
-
-  // A mas de 2 s (2001 ms de diferencia) no se devuelve.
-  const lejano = elegirHuerfanos({
-    registros: [registro()],
-    procesos: [{ pid: 200, ppid: 100, nombre: 'node.exe', comando: 'node largo.mjs', inicioMs: 7001 }],
-    ...opciones,
-  });
-  assert.deepEqual(lejano, []);
+  // El con-limite ya no vive. En Windows el inicio tiene que ser exacto; en los
+  // demas se admiten hasta 2 s.
+  const conInicio = (inicioMs, windows) =>
+    elegirHuerfanos({
+      registros: [registro()],
+      procesos: [{ pid: 200, ppid: 100, nombre: 'node.exe', comando: 'node largo.mjs', inicioMs }],
+      ...opciones,
+      windows,
+    }).map((item) => [item.pid, item.origen]);
+  assert.deepEqual(conInicio(5000, true), [[200, 'vc2']]);
+  assert.deepEqual(conInicio(5001, true), []);
+  assert.deepEqual(conInicio(4999, true), []);
+  assert.deepEqual(conInicio(7000, false), [[200, 'vc2']]);
+  assert.deepEqual(conInicio(7001, false), []);
 
   // Si el con-limite del registro sigue vivo, el comando no se devuelve.
   const conLimiteVivo = elegirHuerfanos({
@@ -246,6 +242,7 @@ test(
         assert.ok(infoHijo);
 
         await escribirRegistroFalso(estado, {
+          version: 2,
           pid: 2147483200,
           inicioMs: 1,
           comando: 'node con-limite.mjs -- node victima-c3.mjs',
@@ -322,6 +319,7 @@ test(
         assert.ok(infoHijo2);
 
         await escribirRegistroFalso(estado, {
+          version: 2,
           pid: 2147483201,
           inicioMs: 1,
           comando: 'node con-limite.mjs -- node victima-c3.mjs',

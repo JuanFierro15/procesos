@@ -347,6 +347,7 @@ test(
       const procesoExterno = await vigilarProceso(externo.pid);
       assert.ok(procesoExterno);
       await escribirRegistroFalso(estado, {
+        version: 2,
         pid: 2147483000,
         inicioMs: 1,
         comando: 'con-limite viejo',
@@ -385,6 +386,7 @@ test(
       assert.ok(procesoConLimite);
       assert.ok(procesoDescendiente);
       const archivo = await escribirRegistroFalso(estado, {
+        version: 2,
         pid: falsoConLimite.pid,
         inicioMs: procesoConLimite.inicioMs,
         comando: 'con-limite vivo',
@@ -541,6 +543,7 @@ test('C7: el listado tiene el formato pedido y no cierra nada', { timeout: 60000
     const procesoExterno = await vigilarProceso(externo.pid);
     assert.ok(procesoExterno);
     await escribirRegistroFalso(estado, {
+      version: 2,
       pid: 2147483001,
       inicioMs: 1,
       comando: 'node trabajo-viejo.mjs',
@@ -656,6 +659,7 @@ test(
         assert.equal(await estaVivo(externo.pid), true);
 
         await escribirRegistroFalso(estado, {
+          version: 2,
           pid: 2147483100,
           inicioMs: 1,
           comando: 'node con-limite.mjs -- node comando-con-hijo.mjs',

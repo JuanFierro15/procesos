@@ -6,7 +6,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { cerrarProceso, listarProcesos, mismoInicio } from '../lib/procesos.mjs';
+import { esWindows, listarProcesos, mismoInicio } from '../lib/procesos.mjs';
 
 export const RAIZ = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 export const CON_LIMITE = path.join(RAIZ, 'con-limite.mjs');
@@ -68,6 +68,41 @@ export async function listarConReintento(listar = listarProcesos, intentos = 3) 
     }
   }
   throw ultimoError;
+}
+
+// Cierra un proceso con su arbol: taskkill /PID /T /F en Windows, SIGKILL en otros.
+// Con `limiteMs`, un taskkill que no termina a tiempo cuenta como que no cerro.
+export async function cerrarProceso(pid, { limiteMs = Infinity } = {}) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  if (esWindows()) {
+    if (!(limiteMs > 0)) return false;
+    return new Promise((resolve) => {
+      const hijo = spawn('taskkill.exe', ['/PID', String(pid), '/T', '/F'], {
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+      const limite = Number.isFinite(limiteMs)
+        ? setTimeout(() => {
+            hijo.kill('SIGKILL');
+            resolve(false);
+          }, limiteMs)
+        : null;
+      hijo.on('error', () => {
+        clearTimeout(limite);
+        resolve(false);
+      });
+      hijo.on('close', (codigo) => {
+        clearTimeout(limite);
+        resolve(codigo === 0);
+      });
+    });
+  }
+  try {
+    process.kill(pid, 'SIGKILL');
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export async function buscarProceso(pid) {

@@ -1,19 +1,23 @@
 #!/usr/bin/env node
 // Encuentra lo que quedo vivo de corridas de con-limite que murieron de golpe,
-// y los navegadores headless abandonados. Los lista o los cierra.
+// y los navegadores headless abandonados. Los lista o los cierra. Los de un
+// registro sin version solo los informa: pueden ser ajenos.
 
 import { fileURLToPath } from 'node:url';
 import {
+  VERSION_REGISTRO,
   borrarRegistro,
   carpetaEstado,
-  cerrarProceso,
+  cerrarPorIdentidad,
+  conLimiteVivo,
   edadNavegadorMs,
   elegirHuerfanos,
+  elegirSinComprobar,
   esperarQueMueran,
   leerRegistros,
   listarProcesos,
-  mismoInicio,
   propiosDe,
+  vivosDeRegistro,
 } from './lib/procesos.mjs';
 
 const RUTA = fileURLToPath(import.meta.url);
@@ -28,6 +32,10 @@ function recortar(texto, limite = 120) {
 function minutosVivo(ahoraMs, inicioMs) {
   if (!Number.isFinite(inicioMs)) return 0;
   return Math.max(0, Math.floor((ahoraMs - inicioMs) / 60000));
+}
+
+function nombresDe(procesos) {
+  return [...new Set(procesos.map(({ nombre }) => nombre).filter(Boolean))].join(', ');
 }
 
 async function main() {
@@ -70,27 +78,18 @@ async function main() {
     edadNavegadorMs: limiteEdad,
     propios,
   });
+  const sinComprobar = elegirSinComprobar({ registros, procesos: procesos || [], propios });
 
   if (modoCerrar) {
-    let cerradosOk = 0;
-    for (const huerfano of huerfanos) {
-      if (await cerrarProceso(huerfano.pid)) cerradosOk++;
-    }
-
-    let cerrados = cerradosOk;
+    const onAviso = (error) => process.stderr.write(`no se pudieron cerrar todos: ${error.message}\n`);
+    let cerrados = (await cerrarPorIdentidad(huerfanos, { onAviso })).length;
     let listaParaBorrar = procesos;
     if (huerfanos.length > 0) {
       // La lista de antes de cerrar ya no sirve: sin la de despues no se borra nada.
-      const { lista, error } = await esperarQueMueran(huerfanos, { limiteMs: 5000, intervaloMs: 200 });
+      const { lista, vivos, error } = await esperarQueMueran(huerfanos, { limiteMs: 5000, intervaloMs: 200 });
       listaParaBorrar = lista;
       if (lista) {
-        cerrados = huerfanos.filter(
-          (huerfano) =>
-            !lista.some(
-              (proceso) =>
-                proceso.pid === huerfano.pid && mismoInicio(proceso.inicioMs, huerfano.inicioMs),
-            ),
-        ).length;
+        cerrados = huerfanos.length - vivos.length;
       } else {
         process.stderr.write(
           `no se pudo listar procesos despues de cerrar; los registros quedan: ${error.message}\n`,
@@ -102,23 +101,16 @@ async function main() {
     // Nunca se borra el registro de un con-limite vivo ni un registro invalido.
     for (const registro of registros) {
       if (!listaParaBorrar) break;
-      const conLimiteVivo = listaParaBorrar.some(
-        (proceso) =>
-          proceso.pid === registro.pid && mismoInicio(proceso.inicioMs, registro.inicioMs),
-      );
-      if (conLimiteVivo) continue;
+      if (conLimiteVivo(registro, listaParaBorrar)) continue;
       // El registro es lo unico que dice que esos procesos eran nuestros.
-      const vivos = listaParaBorrar.filter((proceso) =>
-        registro.descendientes.some(
-          (descendiente) =>
-            descendiente &&
-            descendiente.pid === proceso.pid &&
-            mismoInicio(descendiente.inicioMs, proceso.inicioMs),
-        ),
-      );
+      const vivos = vivosDeRegistro(registro, listaParaBorrar);
       if (vivos.length > 0) {
-        const cuales = vivos.map((vivo) => `${vivo.pid} ${vivo.nombre || ''}`.trim()).join(', ');
-        process.stderr.write(`siguen vivos y su registro queda: ${cuales}\n`);
+        const cuales = vivos.map((vivo) => `${vivo.pid} ${vivo.nombre}`.trim()).join(', ');
+        const motivo =
+          registro.version === VERSION_REGISTRO
+            ? 'siguen vivos y su registro queda'
+            : 'de un registro viejo, sin comprobar: no se cierran y su registro queda';
+        process.stderr.write(`${motivo}: ${cuales}\n`);
         continue;
       }
       try {
@@ -134,25 +126,30 @@ async function main() {
 
   if (modoResumen) {
     if (huerfanos.length > 0) {
-      const nombres = [];
-      for (const huerfano of huerfanos) {
-        if (huerfano.nombre && !nombres.includes(huerfano.nombre)) nombres.push(huerfano.nombre);
-      }
       process.stdout.write(
-        `Procesos huerfanos de corridas anteriores: ${huerfanos.length} (${nombres.join(', ')}). ` +
+        `Procesos huerfanos de corridas anteriores: ${huerfanos.length} (${nombresDe(huerfanos)}). ` +
           `Cierralos con: node "${RUTA}" --cerrar\n`,
+      );
+    }
+    if (sinComprobar.length > 0) {
+      process.stdout.write(
+        `Procesos de registros viejos, sin comprobar: ${sinComprobar.length} (${nombresDe(sinComprobar)}). ` +
+          `Miralos con: node "${RUTA}"\n`,
       );
     }
     return;
   }
 
-  for (const huerfano of huerfanos) {
-    const minutos = minutosVivo(ahoraMs, huerfano.inicioMs);
-    process.stdout.write(
-      `${huerfano.pid} ${huerfano.nombre} ${minutos} min ${huerfano.origen} ${recortar(huerfano.comando)}\n`,
-    );
-  }
+  const imprimir = ({ pid, nombre, inicioMs, origen, comando }) => {
+    const minutos = minutosVivo(ahoraMs, inicioMs);
+    process.stdout.write(`${pid} ${nombre} ${minutos} min ${origen} ${recortar(comando)}\n`);
+  };
+  huerfanos.forEach(imprimir);
   process.stdout.write(`${huerfanos.length} procesos huerfanos\n`);
+  if (sinComprobar.length > 0) {
+    process.stdout.write('De registros viejos, sin comprobar (pueden ser ajenos; --cerrar no los cierra):\n');
+    sinComprobar.forEach(imprimir);
+  }
 }
 
 main().catch((error) => {

@@ -128,6 +128,7 @@ test('C4: elegirHuerfanos protege a los descendientes de un con-limite vivo', ()
   const inicioViejo = ahora - 700000;
   const conLimite = { pid: 100, ppid: 1, nombre: 'node.exe', comando: 'node con-limite.mjs', inicioMs: 1000 };
   const registro = {
+    version: 2,
     pid: 100,
     inicioMs: 1000,
     comando: 'node con-limite.mjs',
@@ -147,6 +148,7 @@ test('C4: elegirHuerfanos protege a los descendientes de un con-limite vivo', ()
 
   // Fuera del limite exacto de la tolerancia: el navegador ya no esta protegido.
   const registroLejano = {
+    version: 2,
     pid: 100,
     inicioMs: 1000,
     comando: 'node con-limite.mjs',
@@ -161,8 +163,10 @@ test('C4: elegirHuerfanos protege a los descendientes de un con-limite vivo', ()
   assert.deepEqual(fuera.map((r) => r.pid), [600]);
 
   // Con-limite muerto: el descendiente se marca una sola vez, no duplicado.
+  // Para cerrarlo la hora tiene que ser la suya: la tolerancia solo protege.
+  const exacto = { ...registro, descendientes: [{ ...registro.descendientes[0], inicioMs: inicioViejo }] };
   const conMuerto = elegirHuerfanos({
-    registros: [registro],
+    registros: [exacto],
     procesos: [protegido, ajeno],
     ahoraMs: ahora,
     edadNavegadorMs: 600000,

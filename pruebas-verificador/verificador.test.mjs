@@ -234,6 +234,7 @@ test('V-C2: PROCESOS_POLL_MS invalido no rompe la corrida', { timeout: 60000 }, 
 
 test('V-C6 unidad: descendiente muerto en el registro no se lista', () => {
   const registro = {
+    version: 2,
     pid: 100,
     inicioMs: 1000,
     comando: 'node muerto.mjs',
@@ -273,12 +274,14 @@ test('V-C6 unidad: navegador con padre nacido un milisegundo despues es huerfano
 
 test('V-C6 unidad: el mismo vivo visto dos veces no se repite', () => {
   const registroA = {
+    version: 2,
     pid: 100,
     inicioMs: 1000,
     etiqueta: 'a',
     descendientes: [{ pid: 200, ppid: 100, nombre: 'node.exe', comando: 'x', inicioMs: 5000 }],
   };
   const registroB = {
+    version: 2,
     pid: 101,
     inicioMs: 2000,
     etiqueta: 'b',
@@ -295,6 +298,7 @@ test('V-C6 unidad: el mismo vivo visto dos veces no se repite', () => {
 
 test('V-C6 unidad: propios excluye objetos { pid } y numeros', () => {
   const registro = {
+    version: 2,
     pid: 100,
     inicioMs: 1000,
     comando: 'node x.mjs',
@@ -348,6 +352,7 @@ test('V-C9: --resumen deduplica nombres y da la ruta absoluta de huerfanos.mjs',
     const infoB = await vigilarProceso(externoB.pid);
     assert.ok(infoA && infoB);
     await escribirRegistroFalso(estado, {
+      version: 2,
       pid: 2147483003,
       inicioMs: 1,
       comando: 'node trabajoA.mjs',
@@ -361,6 +366,7 @@ test('V-C9: --resumen deduplica nombres y da la ruta absoluta de huerfanos.mjs',
       }],
     });
     await escribirRegistroFalso(estado, {
+      version: 2,
       pid: 2147483004,
       inicioMs: 1,
       comando: 'node trabajoB.mjs',

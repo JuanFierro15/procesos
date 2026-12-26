@@ -7,7 +7,7 @@ import childProcess from 'node:child_process';
 import { promises as fsp } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
-import { cerrarProceso, crearPlazo, esWindows, esperarQueMueran, listarProcesos } from '../lib/procesos.mjs';
+import { cerrarPorIdentidad, crearPlazo, esWindows, esperarQueMueran, listarProcesos } from '../lib/procesos.mjs';
 import {
   CON_LIMITE,
   borrarEstado,
@@ -75,7 +75,7 @@ test('sin plazo que gastar, la espera devuelve que no lo sabe', async () => {
   assert.equal(resultado.error.message, SIN_TIEMPO.message);
 });
 
-test('sin tiempo no se lanza taskkill', { skip: !esWindows() && 'solo Windows' }, async () => {
+test('sin tiempo no se lanza nada para cerrar', { skip: !esWindows() && 'solo Windows' }, async () => {
   const original = childProcess.spawn;
   const lanzados = [];
   childProcess.spawn = (programa, ...resto) => {
@@ -85,10 +85,11 @@ test('sin tiempo no se lanza taskkill', { skip: !esWindows() && 'solo Windows' }
   syncBuiltinESMExports();
   try {
     // Ningun sistema llega a este PID.
-    for (const limiteMs of [0, -1, NaN]) assert.equal(await cerrarProceso(2147483987, { limiteMs }), false);
+    const nadie = [{ pid: 2147483587, inicioMs: 1000 }];
+    for (const limiteMs of [0, -1, NaN]) assert.deepEqual(await cerrarPorIdentidad(nadie, { limiteMs }), []);
     assert.deepEqual(lanzados, []);
-    assert.equal(await cerrarProceso(2147483987, { limiteMs: 30000 }), false);
-    assert.deepEqual(lanzados, ['taskkill.exe']);
+    assert.deepEqual(await cerrarPorIdentidad(nadie, { limiteMs: 30000 }), []);
+    assert.deepEqual(lanzados, ['powershell.exe']);
   } finally {
     childProcess.spawn = original;
     syncBuiltinESMExports();
@@ -144,18 +145,9 @@ for (const [nombre, listado, aviso] of CASOS) {
 const QUEDA = [
   ['no se pudo comprobar su cierre', async () => ({ PROCESOS_PRUEBA_LISTADO: 'bien,bien,falla,falla' }), false,
     () => /no se pudo comprobar el cierre: .*falla simulada.*; el registro queda/s],
-  ['no se dejo cerrar', sinTaskkill, true,
+  ['no se dejo cerrar', async () => ({ PROCESOS_PRUEBA_FALLA_CIERRE: '1' }), true,
     (pid) => new RegExp(`siguen vivos: ${pid} node\\.exe; el registro queda para huerfanos\\.mjs`)],
 ];
-
-// Un taskkill.exe que siempre falla, por delante del real en el PATH.
-async function sinTaskkill(estado) {
-  const carpeta = path.join(estado, 'falso');
-  await fsp.mkdir(carpeta);
-  await fsp.copyFile(path.join(process.env.SystemRoot, 'System32', 'where.exe'), path.join(carpeta, 'taskkill.exe'));
-  const clave = Object.keys(process.env).find((nombre) => nombre.toUpperCase() === 'PATH');
-  return { [clave]: `${carpeta}${path.delimiter}${process.env[clave]}` };
-}
 
 for (const [nombre, preparar, quedaVivo, aviso] of QUEDA) {
   test(
