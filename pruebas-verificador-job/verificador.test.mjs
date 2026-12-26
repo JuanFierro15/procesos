@@ -4,6 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, promises as fsp, readFileSync } from 'node:fs';
 import path from 'node:path';
+import { once } from 'node:events';
 import { spawn } from 'node:child_process';
 import {
   CON_LIMITE,
@@ -127,8 +128,11 @@ test(
       assert.equal(await job.asignar(2147483000), false);
 
       // Mato al miembro por fuera: cerrar() no debe contarlo como vivo.
+      // Con el exit y no con estaVivo: Windows lo da por muerto un instante antes
+      // de sacarlo del job.
+      const salio = once(dormilon, 'exit');
       assert.equal(await matarSolo(dormilon.pid), true);
-      await esperar(async () => !(await estaVivo(dormilon.pid)), { limiteMs: 5000 });
+      await salio;
       const cerradosTrasMuerte = await job.cerrar();
       assert.ok(Array.isArray(cerradosTrasMuerte), JSON.stringify(cerradosTrasMuerte));
       assert.ok(

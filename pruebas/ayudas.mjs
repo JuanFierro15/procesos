@@ -5,12 +5,23 @@ import { promises as fsp } from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { cerrarProceso, listarProcesos, mismoInicio } from '../lib/procesos.mjs';
 
 export const RAIZ = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 export const CON_LIMITE = path.join(RAIZ, 'con-limite.mjs');
 export const HUERFANOS = path.join(RAIZ, 'huerfanos.mjs');
+
+// Para lanzar con-limite con la ventana de asignacion abierta (ventana.mjs):
+// los argumentos de node y el entorno.
+export const CON_LIMITE_EN_VENTANA = [
+  '--import',
+  pathToFileURL(path.join(RAIZ, 'pruebas', 'ventana.mjs')).href,
+  CON_LIMITE,
+];
+export function entornoVentana(estado) {
+  return { PROCESOS_PRUEBA_VENTANA: estado, PROCESOS_PRUEBA_ESPERA_ASIGNAR_MS: '86400000' };
+}
 
 const vigilados = new Map();
 

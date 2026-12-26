@@ -6,6 +6,7 @@ import { existsSync, promises as fsp, readFileSync } from 'node:fs';
 import path from 'node:path';
 import {
   CON_LIMITE,
+  CON_LIMITE_EN_VENTANA,
   RAIZ,
   buscarPidConComando,
   borrarEstado,
@@ -14,6 +15,7 @@ import {
   durmiente,
   ejecutarArchivo,
   entorno,
+  entornoVentana,
   escribirScript,
   esperar,
   esperarCierre,
@@ -226,7 +228,7 @@ async function conEstado(prueba) {
 }
 
 function lanzar(archivo, argumentos, env) {
-  const hijo = spawn(process.execPath, [archivo, ...argumentos], {
+  const hijo = spawn(process.execPath, [archivo, argumentos].flat(), {
     cwd: RAIZ,
     env,
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -716,12 +718,13 @@ test(
       const sale7 = await escribirScript(estado, 'sale-7.mjs', SALE_7);
       const env = entorno(estado, {
         PROCESOS_PRUEBA_SIN_OBSERVADOR: '1',
-        PROCESOS_PRUEBA_ESPERA_ASIGNAR_MS: '3000',
+        ...entornoVentana(estado),
       });
+      const soltar = path.join(estado, 'soltar');
 
       // Caso A: matan al ayudante en la ventana. El comando corre y sale 7.
       const primera = lanzar(
-        CON_LIMITE,
+        CON_LIMITE_EN_VENTANA,
         ['--', process.execPath, sale7, path.join(estado, 'sale7.pid')],
         env,
       );
@@ -730,6 +733,7 @@ test(
         await esperarHijo(primera.hijo.pid, /lanzador\.mjs/, 'que aparezca el lanzador');
         const ayudante = await esperarHijo(primera.hijo.pid, /guardian\.ps1/, 'que aparezca el ayudante');
         assert.equal(await matarSolo(ayudante.pid), true);
+        await fsp.writeFile(soltar, '');
         const codigo = await esperarCierre(primera.cerrado, {
           limiteMs: 30000,
           descripcion: 'que con-limite termine tras matar al ayudante',
@@ -746,9 +750,10 @@ test(
       }
 
       // Caso B: matan al lanzador en la ventana. El comando nunca se lanza.
+      await fsp.rm(soltar);
       const archivoPid = path.join(estado, 'nunca.pid');
       const segunda = lanzar(
-        CON_LIMITE,
+        CON_LIMITE_EN_VENTANA,
         ['--', process.execPath, sale7, archivoPid],
         env,
       );
@@ -1180,29 +1185,23 @@ test(
       const comando = await escribirScript(estado, 'duerme.mjs', ESCRIBE_PID_DUERME);
       const archivoPid = path.join(estado, 'comando.pid');
       const { hijo, salida, cerrado } = lanzar(
-        CON_LIMITE,
-        ['--', process.execPath, comando, archivoPid],
-        entorno(estado, {
-          PROCESOS_PRUEBA_SIN_OBSERVADOR: '1',
-          PROCESOS_PRUEBA_ESPERA_ASIGNAR_MS: '3000',
-          PROCESOS_POLL_MS: '200',
-        }),
+        CON_LIMITE_EN_VENTANA,
+        ['--minutos', '5', '--', process.execPath, comando, archivoPid],
+        entorno(estado, { PROCESOS_PRUEBA_SIN_OBSERVADOR: '1', ...entornoVentana(estado) }),
       );
       vigilar(hijo.pid);
       let lanzador = null;
       try {
         lanzador = await esperarHijo(hijo.pid, /lanzador\.mjs/, 'que aparezca el lanzador');
         vigilar(lanzador.pid);
-        const inicio = Date.now();
         assert.equal(await matarSolo(lanzador.pid), true);
         await esperarCierre(cerrado, {
           limiteMs: 20000,
           descripcion: 'que con-limite termine tras matar al lanzador',
         });
-        const ms = Date.now() - inicio;
         assert.ok(
-          ms < 2500,
-          `con-limite tardo ${ms} ms desde la muerte del lanzador: ${salida.errores}`,
+          existsSync(path.join(estado, 'termino-solo')),
+          `quedo un temporizador vivo y con-limite tuvo que forzar su salida: ${salida.errores}`,
         );
         // Criterio: 1 s despues de que sale, no queda ningun registro.
         await dormir(1000);
