@@ -149,7 +149,7 @@ test('RV-C2: un proceso lanzado por fuera de con-limite mientras corre sigue viv
 // PID que reconoce la regla de Windows con una sola lista.
 function reconocidos(lista, comando) {
   const { propios, agregarLista } = crearPropios({ windows: true });
-  agregarLista(lista, comando, 0);
+  agregarLista(lista, comando, 1);
   return [...propios.keys()].sort((a, b) => a - b);
 }
 

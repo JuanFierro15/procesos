@@ -49,7 +49,7 @@ test('edadNavegadorMs convierte minutos y usa 10 por defecto', () => {
 // PID que reconoce la regla tras ver las listas en orden.
 function reconocidos(comando, ...listas) {
   const { propios, agregarLista } = crearPropios({ windows: true });
-  for (const lista of listas) agregarLista(lista, comando, 0);
+  for (const lista of listas) agregarLista(lista, comando, 1);
   return [...propios.keys()].sort((a, b) => a - b);
 }
 
@@ -269,6 +269,13 @@ test('elegirHuerfanos respeta el limite exacto de edadNavegadorMs', () => {
     edadNavegadorMs: edad,
   });
   assert.deepEqual(unMilisegundoMas.map((item) => item.pid), [500]);
+});
+
+test('elegirHuerfanos toma por padre al que nacio en el mismo milisegundo', () => {
+  const procesos = (padreMs) => [proceso(77, 1, padreMs), navegador({ ppid: 77, inicioMs: 5000 })];
+  const pids = (padreMs) => elegirHuerfanos({ procesos: procesos(padreMs), ahoraMs: 9000 }).map(({ pid }) => pid);
+  assert.deepEqual(pids(5000), []);
+  assert.deepEqual(pids(5001), [500]);
 });
 
 test('elegirHuerfanos no marca navegadores cuyo padre sigue vivo', () => {

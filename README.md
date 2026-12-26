@@ -138,7 +138,9 @@ corrida si:
 - su padre ya se reconoció y la misma lista los trae vivos a los dos. En Windows,
   además, el padre tiene que haber empezado antes. En Linux y macOS no hace falta:
   ahí el sistema cambia el padre de un proceso cuando el suyo muere; o
-- lo lanzó el propio comando, mientras el comando seguía vivo.
+- lo lanzó el propio comando, mientras el comando seguía vivo. En Windows, uno
+  nacido hasta 20 ms después del lanzamiento no cuenta por esta vía: el reloj de Node
+  puede ir atrasado, y ese PID todavía podía ser de otro.
 
 Una lista pedida antes de lanzar el comando no cuenta, aunque llegue después: ahí su
 PID podía ser de otro. Si un PID falta en una lista, o vuelve con otra hora, deja de
@@ -237,14 +239,17 @@ Mira el listado y cierra a mano los que reconozcas como tuyos.
   son:
   - el proceso cuyo padre murió antes de que una lista los trajera vivos a los dos,
     y todo lo que cuelgue de él. En Windows se salvan los hijos directos del comando, menos el que
-    nazca en el instante del lanzamiento;
+    nazca en sus primeros 20 ms: ese, y lo que cuelgue de él, se pierde si el comando
+    termina antes de que una lista los traiga juntos;
   - el que nace mientras se está cerrando a su padre;
   - el que faltó en una lista, si después su padre ya no está.
 
   En Windows con job no pasa: todo lo que nace dentro del job queda en el job.
-- En Windows sin job, si el reloj del sistema retrocede durante la corrida, la
+- En Windows sin job, si el reloj del sistema se cambia durante la corrida, la
   comparación de horas puede fallar: puede no reconocer a uno de la corrida o tomar
   por suyo a otro.
+- En Windows, dos procesos con el mismo PID que nacieron en el mismo milisegundo no
+  se distinguen.
 - En Windows, lo que no nace del árbol del comando escapa al job: procesos
   creados por WMI, tareas programadas y servicios.
 - Un programa que pide `CREATE_BREAKAWAY_FROM_JOB` sin consultar antes el job

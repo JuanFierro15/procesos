@@ -2,8 +2,10 @@
 
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { crearPropios } from '../lib/procesos.mjs';
+import childProcess, { spawn } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import { syncBuiltinESMExports } from 'node:module';
+import { crearPropios, iniciarObservador } from '../lib/procesos.mjs';
 import {
   CON_LIMITE,
   HUERFANOS,
@@ -46,7 +48,7 @@ function regla({ windows = true, comando = { ...LANZADO } } = {}) {
     propios,
     comando,
     ver(...lista) {
-      agregarLista(lista, comando, 0);
+      agregarLista(lista, comando, 1);
       return [...propios.keys()].sort((a, b) => a - b);
     },
   };
@@ -88,8 +90,8 @@ test('un ajeno con el PID del comando que ya termino como padre no se reconoce',
   assert.deepEqual(ver(SISTEMA, PADRE, proceso(100, 4, 5000), ...ajenos), [104]);
 });
 
-test('el hijo del comando vale si nacio entre el lanzamiento y el aviso de su fin', () => {
-  for (const [inicioMs, esperado] of [[999, []], [1000, [300]], [4999, [300]], [5000, []], [5001, []]]) {
+test('el hijo del comando vale si nacio 20 ms despues del lanzamiento y antes del aviso de su fin', () => {
+  for (const [inicioMs, esperado] of [[1000, []], [1020, []], [1021, [300]], [4999, [300]], [5000, []], [5001, []]]) {
     const { ver } = regla({ comando: { ...LANZADO, hastaMs: 5000 } });
     assert.deepEqual(ver(SISTEMA, proceso(300, 100, inicioMs)), esperado, `${inicioMs}`);
   }
@@ -99,16 +101,34 @@ test('el hijo del comando vale si nacio entre el lanzamiento y el aviso de su fi
 
 test('el que nacio mientras se lanzaba el comando es hijo de quien tenia antes ese PID', () => {
   const comando = { ...LANZADO, lanzadoMs: 1030 };
-  const ajenos = [proceso(300, 100, 1029), proceso(304, 300, 1040)];
-  assert.deepEqual(regla({ comando }).ver(SISTEMA, proceso(100, 4, 1029), ...ajenos), [100]);
-  assert.deepEqual(regla({ comando }).ver(SISTEMA, ...ajenos), []);
-  assert.deepEqual(regla({ comando }).ver(SISTEMA, proceso(300, 100, 1030)), [300]);
+  // Node puede ir atrasado: hasta 1050, Windows lo pudo haber creado antes de 1030.
+  for (const inicioMs of [1029, 1030, 1031, 1050]) {
+    const ajenos = [proceso(300, 100, inicioMs), proceso(304, 300, 1060)];
+    assert.deepEqual(regla({ comando }).ver(SISTEMA, ...ajenos), [], `${inicioMs}`);
+  }
+  assert.deepEqual(regla({ comando }).ver(SISTEMA, proceso(300, 100, 1051)), [300]);
+  // Con el comando en la misma lista deciden las dos horas de Windows.
+  const hijos = [proceso(300, 100, 1029), proceso(304, 100, 1030), proceso(308, 100, 1031)];
+  assert.deepEqual(regla({ comando }).ver(SISTEMA, proceso(100, 4, 1030), ...hijos), [100, 308]);
 });
 
-test('el comando vale con la misma regla: nacido antes del lanzamiento no es el', () => {
-  for (const [inicioMs, esperado] of [[999, []], [1000, [100]], [4999, [100]], [5000, []]]) {
-    const { ver } = regla({ comando: { ...LANZADO, hastaMs: 5000 } });
-    assert.deepEqual(ver(SISTEMA, proceso(100, 4, inicioMs)), esperado, `${inicioMs}`);
+test('el comando es el que nacio durante su lanzamiento, tambien si la lista llega tras su fin', () => {
+  for (const hastaMs of [null, 5000]) {
+    for (const [inicioMs, esperado] of [[999, []], [1000, [100]], [1020, [100]], [1021, []], [4999, []], [5000, []]]) {
+      const { ver } = regla({ comando: { ...LANZADO, hastaMs } });
+      assert.deepEqual(ver(SISTEMA, proceso(100, 4, inicioMs)), esperado, `${hastaMs} ${inicioMs}`);
+    }
+  }
+  // Uno que duro menos que el margen: despues de su fin, el PID es de otro.
+  const corto = { ...LANZADO, hastaMs: 1010 };
+  assert.deepEqual(regla({ comando: corto }).ver(SISTEMA, proceso(100, 4, 1009)), [100]);
+  assert.deepEqual(regla({ comando: corto }).ver(SISTEMA, proceso(100, 4, 1010)), []);
+});
+
+test('el hijo nacido durante el lanzamiento se reconoce si la lista trae vivo al comando', () => {
+  for (const hastaMs of [null, 5000]) {
+    const { ver } = regla({ comando: { ...LANZADO, hastaMs } });
+    assert.deepEqual(ver(SISTEMA, COMANDO, proceso(300, 100, 1001)), [100, 300], `${hastaMs}`);
   }
 });
 
@@ -152,15 +172,15 @@ for (const [sistema, windows] of SISTEMAS) {
 
   test(`en ${sistema}, una lista vacia o fallida no cambia nada`, () => {
     const { propios, agregarLista } = crearPropios({ windows });
-    agregarLista([SISTEMA, COMANDO, PADRE], LANZADO, 0);
-    for (const falla of [[], null, undefined]) agregarLista(falla, LANZADO, 0);
+    agregarLista([SISTEMA, COMANDO, PADRE], LANZADO, 1);
+    for (const falla of [[], null, undefined]) agregarLista(falla, LANZADO, 1);
     assert.deepEqual([...propios.keys()], [100, 104]);
   });
 
   test(`en ${sistema}, no cuenta una lista pedida antes de que existiera el comando`, () => {
     // El PID 100 era de otro, que ya murio, y 104 es su hijo.
     const comando = { ...LANZADO, existeMs: 50 };
-    for (const [pedidaMs, esperado] of [[49.9, []], [50, [100, 104]], [51, [100, 104]], [undefined, []]]) {
+    for (const [pedidaMs, esperado] of [[49.9, []], [50, []], [50.1, [100, 104]], [undefined, []]]) {
       const { propios, agregarLista } = crearPropios({ windows });
       agregarLista([SISTEMA, COMANDO, PADRE], comando, pedidaMs);
       assert.deepEqual([...propios.keys()], esperado, `${pedidaMs}`);
@@ -237,8 +257,11 @@ function crearAzar(semilla) {
 
 // Un equipo al azar del que se sabe la verdad: cada proceso guarda si es de la
 // corrida. Los PID salen de un conjunto chico, y entre dos listas nacen y mueren
-// procesos que ninguna trae. Aca nadie recibe un PID en el mismo ms en que se
-// libera; en Linux y macOS, donde las horas van por segundos, pasan 3 s.
+// procesos que ninguna trae. En Windows un PID se puede reusar en el mismo ms en que
+// se libera, menos para nacer dos veces en el mismo: serian indistinguibles. En Linux
+// y macOS, donde las horas van por segundos, pasan 3 s.
+//
+// El reloj a veces no avanza entre dos hechos, y el de Node va hasta 19 ms atrasado.
 //
 // Las listas tardan hasta 8 s en llegar, asi que llegan en desorden y algunas se
 // pidieron antes de que existiera el comando, que nace con un PID ya usado.
@@ -248,25 +271,29 @@ function correrEquipo(semilla, windows) {
   const uno = (lista) => lista[entero(lista.length)];
   const vivos = new Map();
   const libreDesde = new Map();
+  const nacidos = new Set();
+  const atraso = entero(20);
   const fueNuestro = new Set();
   let ahora = 100000;
   const nacer = (padre, nuestro) => {
     const libres = [];
     for (let pid = 200; pid < 214; pid++) {
-      if (!vivos.has(pid) && (libreDesde.get(pid) ?? 0) <= ahora) libres.push(pid);
+      if (vivos.has(pid) || (libreDesde.get(pid) ?? 0) > ahora || nacidos.has(`${pid} ${ahora}`)) continue;
+      libres.push(pid);
     }
     if (libres.length === 0) return null;
     const pid = uno(libres);
     const inicioMs = windows ? ahora : Math.floor(ahora / 1000) * 1000;
     const nacido = { proceso: proceso(pid, padre ? padre.proceso.pid : 1, inicioMs), nuestro };
     vivos.set(pid, nacido);
+    nacidos.add(`${pid} ${ahora}`);
     if (nuestro) fueNuestro.add(pid);
     return nacido;
   };
   const morir = (muerto) => {
     const { pid } = muerto.proceso;
     vivos.delete(pid);
-    libreDesde.set(pid, ahora + (windows ? 1 : 3000));
+    libreDesde.set(pid, ahora + (windows ? 0 : 3000));
     if (windows) return;
     for (const otro of vivos.values()) if (otro.proceso.ppid === pid) otro.proceso = { ...otro.proceso, ppid: 1 };
   };
@@ -279,12 +306,12 @@ function correrEquipo(semilla, windows) {
   const cuenta = { ajenos: 0, reconocidos: 0, trampas: 0, viejas: 0 };
   for (let paso = 0; paso < 460; paso++) {
     // Mientras se lanza el comando siguen naciendo y muriendo otros.
-    if (paso === 55) desdeMs = ahora;
+    if (paso === 55) desdeMs = ahora - atraso;
     if (paso >= 60 && comando === null) {
       lanzado = nacer(null, true);
-      if (lanzado) comando = { pid: lanzado.proceso.pid, desdeMs, lanzadoMs: ahora, existeMs: ahora, hastaMs: null };
+      if (lanzado) comando = { pid: lanzado.proceso.pid, desdeMs, lanzadoMs: ahora - atraso, existeMs: ahora, hastaMs: null };
     }
-    ahora += 1 + entero(azar() < 0.05 ? 4000 : 40);
+    if (azar() < 0.7) ahora += 1 + entero(azar() < 0.05 ? 4000 : 40);
     const suerte = azar();
     if (suerte < 0.45) {
       const padre = vivos.size > 0 && azar() < 0.9 ? uno([...vivos.values()]) : null;
@@ -296,8 +323,7 @@ function correrEquipo(semilla, windows) {
       if (muerto === lanzado && !vivos.has(comando.pid)) libreDesde.set(comando.pid, Infinity);
     }
     if (comando && comando.hastaMs === null && !vivos.has(comando.pid) && azar() < 0.3) {
-      ahora += 1;
-      comando.hastaMs = ahora;
+      comando.hastaMs = ahora - atraso;
       libreDesde.set(comando.pid, ahora + (windows ? 0 : 3000));
     }
     if (azar() < 0.4) {
@@ -311,7 +337,7 @@ function correrEquipo(semilla, windows) {
     for (const { lista, pedidaMs } of llegan) {
       agregarLista(lista.map((vivo) => vivo.proceso), comando, pedidaMs);
       if (lista.length === 0) continue;
-      const vieja = comando !== null && pedidaMs < comando.existeMs;
+      const vieja = comando !== null && pedidaMs <= comando.existeMs;
       // Las que traen vivo a otro con el PID del comando.
       if (vieja && lista.some((vivo) => vivo.proceso.pid === comando.pid)) cuenta.viejas++;
       for (const { proceso: visto, nuestro } of lista) {
@@ -341,6 +367,45 @@ for (const [sistema, windows] of SISTEMAS) {
     assert.ok(total.viejas > 100, JSON.stringify(total));
   });
 }
+
+// El observador de Windows con un programa simulado y el reloj en manos de la prueba.
+function observadorSimulado(t) {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const falso = new EventEmitter();
+  let pedidos = 0;
+  falso.stdin = Object.assign(new EventEmitter(), { write: () => { pedidos += 1; } });
+  falso.stdout = Object.assign(new EventEmitter(), { setEncoding() {} });
+  falso.stderr = Object.assign(new EventEmitter(), { setEncoding() {} });
+  falso.kill = () => {};
+  t.mock.method(childProcess, 'spawn', () => falso);
+  syncBuiltinESMExports();
+  const { detener } = iniciarObservador({ intervaloMs: 50, onLista: () => {} });
+  t.after(() => {
+    detener();
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  return { falso, pedidos: () => pedidos };
+}
+
+const SOLO_WINDOWS = { skip: process.platform !== 'win32' && 'solo Windows', timeout: 60000 };
+
+test('una linea de mas del observador no duplica los pedidos', SOLO_WINDOWS, (t) => {
+  const { falso, pedidos } = observadorSimulado(t);
+  for (const esperados of [2, 3, 4]) {
+    falso.stdout.emit('data', '[]\n\n');
+    t.mock.timers.tick(50);
+    assert.equal(pedidos(), esperados);
+  }
+});
+
+test('si el observador se cae, no se le vuelve a pedir', SOLO_WINDOWS, (t) => {
+  const { falso, pedidos } = observadorSimulado(t);
+  falso.stdout.emit('data', '[]\n');
+  falso.emit('close');
+  t.mock.timers.tick(50);
+  assert.equal(pedidos(), 1);
+});
 
 const DUERME = 'setInterval(() => {}, 1000);\n';
 
