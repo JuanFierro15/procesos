@@ -358,7 +358,8 @@ test('C10: si falla el listado de despues de cerrar no se borra ningun registro;
     await registroAbandonado(estado, 2147483998);
     await registroAbandonado(estado, 2147483999, [vivo]);
 
-    const resultado = await cerrarHuerfanos(estado, 'bien,falla,falla');
+    // En Linux y macOS se pide otra lista justo antes de cerrar.
+    const resultado = await cerrarHuerfanos(estado, esWindows() ? 'bien,falla,falla' : 'bien,bien,falla,falla');
     assert.equal(resultado.codigo, 0);
     assert.equal(resultado.salida, 'cerrados: 1\n');
     assert.match(

@@ -567,7 +567,7 @@ syncBuiltinESMExports();
 // El nieto se reconoce por haber nacido mientras Node tenia abierto al comando. Sin
 // observador, la unica lista es la final. Se atrasa el reloj para que el resultado
 // no dependa de cuanto lo este en ese momento.
-test('sin job, se cierra el nieto de un comando que ninguna lista alcanzo a ver', { timeout: 180000 }, async () => {
+test('sin job, se cierra el nieto de un comando que ninguna lista alcanzo a ver', { skip: process.platform !== 'win32' && 'sin job no se puede: esta en Limites conocidos', timeout: 180000 }, async () => {
   const estado = await crearEstado();
   try {
     const nieto = await escribirScript(estado, 'nieto.mjs', DUERME);
