@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { promises as fsp } from 'node:fs';
 import path from 'node:path';
 import {
-  armarArbol,
+  crearPropios,
   edadNavegadorMs,
   elegirHuerfanos,
   esHostDeConsola,
@@ -46,93 +46,61 @@ test('edadNavegadorMs convierte minutos y usa 10 por defecto', () => {
   assert.equal(edadNavegadorMs('1000000'), 60000000000);
 });
 
-test('armarArbol arma la cadena completa aunque el intermedio ya este muerto', () => {
-  const raiz = { pid: 10, inicioMs: 1000 };
-  const observados = [
-    proceso(10, 1, 1000),
-    proceso(20, 10, 2000),
-    proceso(30, 20, 3000),
-    proceso(40, 99, 4000),
-  ];
-  const descendientes = armarArbol({ raiz, procesos: observados });
-  assert.deepEqual(
-    descendientes.map((item) => item.pid),
-    [20, 30],
-  );
+// PID que reconoce la regla tras ver las listas en orden.
+function reconocidos(comando, ...listas) {
+  const { propios, agregarLista } = crearPropios({ windows: true });
+  for (const lista of listas) agregarLista(lista, comando, 0);
+  return [...propios.keys()].sort((a, b) => a - b);
+}
+
+const COMANDO = { pid: 10, desdeMs: 1000, lanzadoMs: 1000, existeMs: 0, hastaMs: null };
+
+test('crearPropios sigue la cadena completa aunque el intermedio muera despues', () => {
+  const antes = [proceso(10, 1, 1000), proceso(20, 10, 2000), proceso(30, 20, 3000), proceso(40, 99, 4000)];
+  assert.deepEqual(reconocidos(COMANDO, antes), [10, 20, 30]);
+  assert.deepEqual(reconocidos(COMANDO, antes, antes.filter(({ pid }) => pid !== 20)), [10, 30]);
 });
 
-test('armarArbol usa la instancia de padre anterior al hijo cuando el PID se reutilizo', () => {
-  const raiz = { pid: 10, inicioMs: 1000 };
-  const observados = [
-    proceso(10, 1, 1000),
-    proceso(20, 10, 2000),
-    proceso(30, 20, 3000),
-    // El PID 20 se reutilizo despues: no puede ser el padre del hijo 30.
-    proceso(20, 10, 9000),
-  ];
-  const descendientes = armarArbol({ raiz, procesos: observados });
-  assert.deepEqual(
-    descendientes.map((item) => item.pid),
-    [20, 20, 30],
-  );
+test('crearPropios conserva al hijo cuando el PID de su padre se reutilizo', () => {
+  const antes = [proceso(10, 1, 1000), proceso(20, 10, 2000), proceso(30, 20, 3000)];
+  // El PID 20 se reutilizo despues, tambien en la corrida: es otro proceso nuestro.
+  const despues = [proceso(10, 1, 1000), proceso(20, 10, 9000), proceso(30, 20, 3000)];
+  assert.deepEqual(reconocidos(COMANDO, antes, despues), [10, 20, 30]);
 });
 
-test('armarArbol corta la cadena cuando el unico padre nacio despues del hijo', () => {
-  const raiz = { pid: 10, inicioMs: 1000 };
-  const observados = [
-    proceso(10, 1, 1000),
-    // El PID 20 se reutilizo despues del hijo 30: no puede ser su padre.
-    proceso(20, 10, 9000),
-    proceso(30, 20, 3000),
-  ];
-  const descendientes = armarArbol({ raiz, procesos: observados });
-  assert.deepEqual(
-    descendientes.map((item) => item.pid),
-    [20],
-  );
+test('crearPropios no reconoce al hijo cuando el unico padre nacio despues', () => {
+  const lista = [proceso(10, 1, 1000), proceso(20, 10, 9000), proceso(30, 20, 3000)];
+  assert.deepEqual(reconocidos(COMANDO, lista), [10, 20]);
 });
 
-test('armarArbol no incluye procesos que no descienden de la raiz', () => {
-  const raiz = { pid: 10, inicioMs: 1000 };
-  const observados = [proceso(10, 1, 1000), proceso(50, 2, 1500), proceso(60, 50, 1600)];
-  assert.deepEqual(armarArbol({ raiz, procesos: observados }), []);
+test('crearPropios no incluye procesos que no descienden del comando', () => {
+  const lista = [proceso(10, 1, 1000), proceso(50, 2, 1500), proceso(60, 50, 1600)];
+  assert.deepEqual(reconocidos(COMANDO, lista), [10]);
 });
 
-test('armarArbol devuelve nada si la raiz no esta en lo observado', () => {
-  const raiz = { pid: 10, inicioMs: 1000 };
-  const observados = [proceso(20, 10, 2000)];
-  assert.deepEqual(armarArbol({ raiz, procesos: observados }), []);
+test('crearPropios no reconoce a nadie si todavia no se lanzo el comando', () => {
+  assert.deepEqual(reconocidos(null, [proceso(20, 10, 2000)]), []);
+  assert.deepEqual(reconocidos(undefined, [proceso(10, 1, 1000), proceso(20, 10, 2000)]), []);
 });
 
-test('armarArbol reconoce a los hijos del comando con una raiz provisional', () => {
-  const raiz = { pid: 10, inicioMs: 10000 };
-  const observados = [
-    // Proceso provisional que agrega con-limite antes de la primera observacion.
-    proceso(10, 1, 10000),
-    proceso(20, 10, 10100),
-    proceso(30, 20, 10200),
-  ];
-  assert.deepEqual(
-    armarArbol({ raiz, procesos: observados }).map((item) => item.pid),
-    [20, 30],
-  );
+test('crearPropios reconoce a los hijos de un comando que ninguna lista vio', () => {
+  const lista = [proceso(20, 10, 1100), proceso(30, 20, 1200)];
+  assert.deepEqual(reconocidos({ ...COMANDO, hastaMs: 1150 }, lista), [20, 30]);
 });
 
-test('armarArbol con una raiz provisional no cuenta un PID viejo ni a sus hijos', () => {
-  const raiz = { pid: 10, inicioMs: 10000 };
-  const observados = [
-    // Un proceso con el PID de la raiz nacio 7 s antes: no es el comando.
+test('crearPropios no cuenta un PID viejo ni a sus hijos', () => {
+  const lista = [
+    // Un proceso con el PID del comando nacio 7 s antes: no es el comando.
     proceso(10, 1, 3000),
     proceso(20, 10, 4000),
     proceso(30, 20, 5000),
-    // El proceso provisional de la raiz, nacido en el lanzamiento.
-    proceso(10, 1, 10000),
   ];
-  assert.deepEqual(armarArbol({ raiz, procesos: observados }), []);
+  assert.deepEqual(reconocidos({ pid: 10, desdeMs: 10000, lanzadoMs: 10000, existeMs: 0, hastaMs: null }, lista), []);
 });
 
 test('elegirHuerfanos toma los descendientes vivos de un registro abandonado', () => {
   const registro = {
+    version: 2,
     pid: 100,
     inicioMs: 1000,
     comando: 'node trabajo.mjs',
@@ -148,6 +116,7 @@ test('elegirHuerfanos toma los descendientes vivos de un registro abandonado', (
 
 test('elegirHuerfanos usa el comando del registro cuando no hay etiqueta', () => {
   const registro = {
+    version: 2,
     pid: 100,
     inicioMs: 1000,
     comando: 'node trabajo.mjs',
@@ -160,6 +129,7 @@ test('elegirHuerfanos usa el comando del registro cuando no hay etiqueta', () =>
 
 test('elegirHuerfanos ignora registros cuyo con-limite sigue vivo', () => {
   const registro = {
+    version: 2,
     pid: 100,
     inicioMs: 1000,
     comando: 'con-limite',
@@ -169,27 +139,25 @@ test('elegirHuerfanos ignora registros cuyo con-limite sigue vivo', () => {
   assert.deepEqual(elegirHuerfanos({ registros: [registro], procesos }), []);
 });
 
-test('elegirHuerfanos exige el mismo PID e inicio (2 s de tolerancia)', () => {
+test('elegirHuerfanos exige el mismo PID e inicio (exacto en Windows, 2 s en los demas)', () => {
   const registro = {
+    version: 2,
     pid: 100,
     inicioMs: 1000,
     comando: 'con-limite',
     descendientes: [{ pid: 200, ppid: 100, nombre: 'node.exe', comando: 'x', inicioMs: 5000 }],
   };
-  const conOtraHora = elegirHuerfanos({
-    registros: [registro],
-    procesos: [proceso(200, 100, 7001)],
-  });
-  assert.deepEqual(conOtraHora, []);
-  const enElLimite = elegirHuerfanos({
-    registros: [registro],
-    procesos: [proceso(200, 100, 7000)],
-  });
-  assert.deepEqual(enElLimite.map((item) => item.pid), [200]);
+  const conInicio = (inicioMs, windows) =>
+    elegirHuerfanos({ registros: [registro], procesos: [proceso(200, 100, inicioMs)], windows }).map((item) => item.pid);
+  assert.deepEqual(conInicio(5000, true), [200]);
+  assert.deepEqual(conInicio(5001, true), []);
+  assert.deepEqual(conInicio(7000, false), [200]);
+  assert.deepEqual(conInicio(7001, false), []);
 });
 
 test('elegirHuerfanos no devuelve procesos que no estan en ningun registro', () => {
   const registro = {
+    version: 2,
     pid: 100,
     inicioMs: 1000,
     comando: 'con-limite',
@@ -201,6 +169,7 @@ test('elegirHuerfanos no devuelve procesos que no estan en ningun registro', () 
 
 test('elegirHuerfanos nunca devuelve los procesos propios ni sus ancestros', () => {
   const registro = {
+    version: 2,
     pid: 100,
     inicioMs: 1000,
     comando: 'con-limite',
@@ -213,6 +182,7 @@ test('elegirHuerfanos nunca devuelve los procesos propios ni sus ancestros', () 
 
 test('elegirHuerfanos devuelve el comando lanzado que sigue vivo con el origen del registro', () => {
   const registro = {
+    version: 2,
     pid: 100,
     inicioMs: 1000,
     comando: 'node con-limite.mjs -- node lanza.mjs',
@@ -235,6 +205,7 @@ test('elegirHuerfanos devuelve el comando lanzado que sigue vivo con el origen d
 
 test('elegirHuerfanos no devuelve el comando si su con-limite sigue vivo', () => {
   const registro = {
+    version: 2,
     pid: 100,
     inicioMs: 1000,
     comando: 'node con-limite.mjs',
@@ -244,23 +215,20 @@ test('elegirHuerfanos no devuelve el comando si su con-limite sigue vivo', () =>
   assert.deepEqual(elegirHuerfanos({ registros: [registro], procesos }), []);
 });
 
-test('elegirHuerfanos no devuelve el comando si el PID vive con un inicio a mas de 2 s', () => {
+test('elegirHuerfanos no devuelve el comando si el PID vive con otro inicio', () => {
   const registro = {
+    version: 2,
     pid: 100,
     inicioMs: 1000,
     comando: 'node con-limite.mjs',
     descendientes: [{ pid: 200, ppid: 100, nombre: 'node.exe', comando: 'node lanza.mjs', inicioMs: 5000 }],
   };
-  const lejano = elegirHuerfanos({
-    registros: [registro],
-    procesos: [proceso(200, 100, 7001)],
-  });
-  assert.deepEqual(lejano, []);
-  const enElLimite = elegirHuerfanos({
-    registros: [registro],
-    procesos: [proceso(200, 100, 7000)],
-  });
-  assert.deepEqual(enElLimite.map((item) => item.pid), [200]);
+  const conInicio = (inicioMs, windows) =>
+    elegirHuerfanos({ registros: [registro], procesos: [proceso(200, 100, inicioMs)], windows }).map((item) => item.pid);
+  assert.deepEqual(conInicio(5000, true), [200]);
+  assert.deepEqual(conInicio(4999, true), []);
+  assert.deepEqual(conInicio(7000, false), [200]);
+  assert.deepEqual(conInicio(7001, false), []);
 });
 
 function navegador({ pid = 500, ppid = 1, nombre = 'chrome.exe', comando = 'chrome --headless', inicioMs = 0 } = {}) {
@@ -411,6 +379,7 @@ test('elegirHuerfanos protege los navegadores de un registro con con-limite vivo
   const protegido = navegador({ pid: 600, ppid: 42, inicioMs: inicioViejo });
   const ajeno = navegador({ pid: 601, ppid: 43, inicioMs: inicioViejo });
   const registro = {
+    version: 2,
     pid: 100,
     inicioMs: 1000,
     comando: 'node con-limite.mjs',
@@ -436,8 +405,10 @@ test('elegirHuerfanos protege los navegadores de un registro con con-limite vivo
 
   // Con el con-limite muerto, el navegador se marca una sola vez como
   // descendiente del registro (no tambien como navegador headless).
+  // Para cerrarlo la hora tiene que ser la suya: la tolerancia solo protege.
+  const exacto = { ...registro, descendientes: [{ ...registro.descendientes[0], inicioMs: inicioViejo }] };
   const conMuerto = elegirHuerfanos({
-    registros: [registro],
+    registros: [exacto],
     procesos: [protegido, ajeno],
     ahoraMs: ahora,
     edadNavegadorMs: 600000,

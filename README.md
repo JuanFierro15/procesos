@@ -11,9 +11,10 @@ and macOS, with the limits listed below) that solves one problem: when you
 close a process on Windows, its children stay alive. For example, `timeout`
 from Git Bash kills `claude.exe` but not the test suite it started.
 
-`con-limite.mjs` launches a command, records its process tree and, at the end
-(on normal exit, on timeout or on a signal), closes everything left alive from that
-tree. `huerfanos.mjs` finds what is still alive from `con-limite` runs that
+`con-limite.mjs` launches a command, records the processes it creates and, at the
+end (on normal exit, on timeout or on a signal), closes the ones left alive. It
+only closes a process after checking that it belongs to the run; when in doubt, it
+warns and leaves it alone. `huerfanos.mjs` finds what is still alive from `con-limite` runs that
 died abruptly, plus abandoned headless browsers, and lists or closes them.
 
 The rest of this README is in Spanish.
@@ -32,14 +33,16 @@ tenga el padre muerto": se cerrarían trabajos vivos de otras sesiones.
 
 Esta herramienta registra lo que lanza y cierra solo eso:
 
-- `con-limite.mjs` lanza un comando, registra el árbol de procesos que va
-  creando y, al terminar (bien, por tiempo o por una señal), cierra todo lo que
-  quede vivo de ese árbol.
+- `con-limite.mjs` lanza un comando, registra los procesos que va creando y, al
+  terminar (bien, por tiempo o por una señal), cierra los que queden vivos.
 - `huerfanos.mjs` encuentra lo que quedó vivo de corridas de `con-limite` que
   murieron de golpe, y los navegadores headless abandonados. Los lista o los
   cierra.
 - `lib/procesos.mjs` tiene la biblioteca compartida: lista procesos, los
-  observa, arma el árbol, elige huérfanos y cierra.
+  observa, reconoce los de una corrida, elige huérfanos y cierra.
+
+Solo se cierra un proceso si se comprobó que es de la corrida. En la duda, se avisa
+y no se cierra: es preferible que quede uno vivo a cerrar el de otro programa.
 
 Un equipo nunca tiene cero procesos, así que una lista de procesos vacía es un
 error, igual que una consulta que falla. Si la consulta falla en menos de 5 s,
@@ -81,7 +84,8 @@ node con-limite.mjs [--minutos <n>] [--log <archivo>] [--etiqueta <texto>] -- <c
   cierra. Un ayudante de PowerShell (`lib/guardian.ps1`) sostiene el job y
   `lib/lanzador.mjs` lanza el comando recién cuando ya está asignado; si
   `con-limite` muere de golpe, el ayudante cae con él y Windows cierra el job.
-  El observador y el registro siguen siendo el respaldo cuando no hay job.
+  Al terminar, lo que se cierra lo decide solo el job. El observador y el registro
+  son el respaldo cuando no hay job (ver "Cómo se sabe de quién es un proceso").
 - Sin shell, Windows no lanza un `.cmd` ni un `.bat`. Los comandos que instala
   npm (`codegraph`, `npx`, `npm`) son `.cmd`, y fallan con
   `spawn <nombre> ENOENT`. Para esos, pasar el comando entero como un solo
@@ -91,19 +95,22 @@ node con-limite.mjs [--minutos <n>] [--log <archivo>] [--etiqueta <texto>] -- <c
   errores de `con-limite`. Con `--log`, los dos van al archivo (se crea o se
   trunca) y el archivo termina con una línea como
   `[con-limite] fin codigo=0 segundos=3 cerrados=0`.
+- Por cada proceso que cierra escribe una línea en el log, o en los errores si no
+  hay `--log`:
+  `[con-limite] cerrado pid=1234 nombre=node.exe inicio=2026-01-02T03:04:05.678Z`.
+  El inicio es `desconocido` si no se pudo leer. El host de consola
+  (`conhost.exe`) que Windows crea solo no se nombra ni se cuenta.
 - `--minutos <n>` acepta decimales y debe ser mayor que 0. Si el comando no
-  termina a tiempo, se cierra el comando y sus descendientes, se escribe
+  termina a tiempo, se cierran el comando y los demás de la corrida, se escribe
   `[con-limite] tiempo agotado tras <n> min` en el log (o en los errores) y se
   sale con 124.
-- Si llega SIGINT, SIGTERM o SIGHUP, cierra el comando y sus descendientes y
+- Si llega SIGINT, SIGTERM o SIGHUP, cierra el comando y los demás de la corrida y
   sale con 130.
-- Mientras corre, guarda el registro `<estado>/<pid>-<inicioMs>.json` con el
-  comando, la carpeta, la etiqueta y los descendientes que fue viendo, incluido
-  el propio comando lanzado (una sola vez: el proceso real si ya lo vio, o uno
-  provisional con la hora del lanzamiento si todavía no). El registro se escribe
-  de forma atómica y se borra al terminar.
-- El observador guarda los procesos vivos, sus antepasados y el comando lanzado;
-  a los demás los olvida cuando faltan en 120 listas seguidas (cerca de un minuto).
+- Mientras corre, guarda el registro `<estado>/<pid>-<inicioMs>.json` con su
+  versión (`"version": 2`), el comando, la carpeta, la etiqueta y, en
+  `descendientes`, los procesos reconocidos que seguían vivos en la última lista. El
+  propio comando aparece cuando una lista lo trae. El registro se escribe de forma
+  atómica y se borra al terminar.
 
 Ejemplos:
 
@@ -113,23 +120,50 @@ node con-limite.mjs --minutos 20 --log salida.log --etiqueta pruebas -- node --t
 node con-limite.mjs -- node servidor.mjs --puerto 3000
 ```
 
-Un proceso se identifica por PID **y** hora de inicio, porque Windows reutiliza
-los PID. Cerrar un proceso significa cerrar su árbol: `taskkill /PID <pid> /T /F`
-en Windows, `SIGKILL` en los demás.
+## Cómo se sabe de quién es un proceso
+
+Un proceso se identifica por PID **y** hora de inicio, porque Windows reutiliza los
+PID. En Windows la hora tiene que ser exacta, en milisegundos; en Linux y macOS, que
+la dan en segundos, se admiten 2 s de diferencia.
+
+**En Windows, con job,** son de la corrida los procesos que Windows tiene en el job.
+Al terminar se cierra el job y nada más. El ayudante solo mete en él al proceso que
+lanzó el mismo `con-limite`, y a su host de consola. Si no puede asignarlo o no
+responde, cierra al ayudante y a `lib/lanzador.mjs`, que todavía no corrió nada y pudo
+quedar en ese job, y lanza el comando directo, sin job.
+
+**Sin job** (en Linux y macOS siempre) se mira cada lista de procesos. Uno es de la
+corrida si:
+
+- su padre ya se reconoció y la misma lista los trae vivos a los dos. En Windows,
+  además, el padre tiene que haber empezado antes. En Linux y macOS no hace falta:
+  ahí el sistema cambia el padre de un proceso cuando el suyo muere; o
+- lo lanzó el propio comando, mientras el comando seguía vivo.
+
+Una lista pedida antes de lanzar el comando no cuenta, aunque llegue después: ahí su
+PID podía ser de otro. Si un PID falta en una lista, o vuelve con otra hora, deja de
+ser de la corrida.
+
+Al terminar se cierra el comando y luego, en una sola pasada, los reconocidos. En
+Windows se abre cada proceso, se compara su hora exacta y se termina ese mismo
+proceso; en los demás se compara con una lista recién tomada y se manda `SIGKILL`.
+Lo que siga vivo se avisa por su nombre y queda en el registro.
 
 ## `huerfanos.mjs`
 
 ```
 node huerfanos.mjs            # lista
 node huerfanos.mjs --cerrar   # cierra y borra los registros abandonados
-node huerfanos.mjs --resumen  # una línea, para avisos
+node huerfanos.mjs --resumen  # una o dos líneas, para avisos
 ```
 
 - `huerfanos.mjs` lee los registros de `<estado>`, consulta la lista de procesos,
   imprime una línea por huérfano
   (`<pid> <nombre> <minutos> min <origen> <comando>`) y un total
   (`<n> procesos huerfanos`). No cierra nada.
-- `--cerrar` cierra con su árbol cada proceso de la lista, borra los registros
+- `--cerrar` cierra cada proceso de la lista, si todavía es el mismo que dice el
+  registro (en Windows, con la hora exacta), pero no a los hijos que el registro no
+  nombra. Borra los registros
   abandonados (también los que ya no tienen procesos vivos) e imprime
   `cerrados: <n>`. Nunca borra el registro de un `con-limite` vivo ni un
   registro inválido. Si falla un listado, el de antes o el de después de cerrar,
@@ -139,7 +173,8 @@ node huerfanos.mjs --resumen  # una línea, para avisos
   es un antepasado del propio `huerfanos.mjs`), ese registro queda y se avisa
   cuál es por los errores.
 - `--resumen` no imprime nada si no hay huérfanos. Si los hay, imprime una sola
-  línea con el total, los nombres y el comando para cerrarlos.
+  línea con el total, los nombres y el comando para cerrarlos. Si hay procesos de
+  registros viejos, agrega otra línea con el comando para mirarlos.
 - Un argumento que no sea `--cerrar` ni `--resumen` termina con 2, sin listar ni
   cerrar nada, y muestra el uso. `--cerrar` y `--resumen` juntos también
   terminan con 2.
@@ -148,10 +183,22 @@ Un registro se considera abandonado cuando su `con-limite` (por PID y hora de
 inicio) ya no está en la lista de procesos. De esos registros se listan solo los
 descendientes que siguen vivos con el mismo PID y la misma hora de inicio. Como
 el comando lanzado también queda en `descendientes`, si sigue vivo después de la
-muerte de su `con-limite` también se lista y `--cerrar` lo cierra con su árbol.
+muerte de su `con-limite` también se lista y `--cerrar` lo cierra.
 También se listan los navegadores headless (`chrome`, `msedge`, `chromium`,
 `headless_shell`) con `--headless`, sin `--type=`, cuyo padre ya no existe y que
 llevan más de `PROCESOS_EDAD_NAVEGADOR_MIN` minutos vivos.
+
+### Si tienes registros viejos
+
+Las versiones anteriores escribían registros sin `version`, que pueden nombrar
+procesos de otros programas. Por eso ya no se cierra nada de ellos:
+
+- el listado los muestra aparte, después del total, y `--resumen` los cuenta en su
+  propia línea;
+- `--cerrar` los deja vivos, avisa cuáles son y conserva el registro. Cuando ya no
+  queda ninguno vivo, borra el registro.
+
+Mira el listado y cierra a mano los que reconozcas como tuyos.
 
 ## Variables de entorno
 
@@ -172,6 +219,9 @@ llevan más de `PROCESOS_EDAD_NAVEGADOR_MIN` minutos vivos.
   que pasa en cada consulta de procesos, en orden: `vacia` (devuelve `[]`),
   `falla` (termina con código 1), `cuelga` (no responde) o `bien` (la real). Acabada la lista, todas son
   reales. Un valor desconocido es un error. No afecta al observador de Windows.
+- `PROCESOS_PRUEBA_FALLA_CIERRE`: solo para pruebas. Si vale `1`, el cierre por PID
+  y hora de inicio no cierra ninguno, como si no se dejaran. No afecta al job ni al
+  cierre del comando.
 - `PROCESOS_PRUEBA_SIN_OBSERVADOR`: solo para pruebas. Si vale `1`,
   `con-limite` no arranca el observador, para que una prueba del job no pase
   porque el observador alcanzó a ver al intermediario.
@@ -183,11 +233,18 @@ llevan más de `PROCESOS_EDAD_NAVEGADOR_MIN` minutos vivos.
 
 ## Límites conocidos
 
-- En Linux, macOS y el modo sin job, un intermediario que vive menos que
-  `PROCESOS_POLL_MS` y deja hijos vivos no se ve, así que sus hijos no se
-  reconocen como descendientes. La excepción es el comando lanzado, que se
-  reconoce desde el inicio y queda en el registro. En Windows con job no pasa:
-  todo lo que nace dentro del job queda en el job.
+- Sin job (en Linux y macOS siempre) quedan vivos, sin que se pueda avisar cuáles
+  son:
+  - el proceso cuyo padre murió antes de que una lista los trajera vivos a los dos,
+    y todo lo que cuelgue de él. En Windows se salvan los hijos directos del comando, menos el que
+    nazca en el instante del lanzamiento;
+  - el que nace mientras se está cerrando a su padre;
+  - el que faltó en una lista, si después su padre ya no está.
+
+  En Windows con job no pasa: todo lo que nace dentro del job queda en el job.
+- En Windows sin job, si el reloj del sistema retrocede durante la corrida, la
+  comparación de horas puede fallar: puede no reconocer a uno de la corrida o tomar
+  por suyo a otro.
 - En Windows, lo que no nace del árbol del comando escapa al job: procesos
   creados por WMI, tareas programadas y servicios.
 - Un programa que pide `CREATE_BREAKAWAY_FROM_JOB` sin consultar antes el job
@@ -200,13 +257,11 @@ llevan más de `PROCESOS_EDAD_NAVEGADOR_MIN` minutos vivos.
   Windows.
 - En Windows, las señales llegan solo con Ctrl+C o al cerrarse la consola. Si a
   `con-limite` lo matan de golpe, su registro queda para `huerfanos.mjs`.
-- En Linux y macOS, `ps` da la hora de inicio con precisión de segundos: un hijo
-  que nace en el mismo segundo que el comando puede no reconocerse si el comando
-  muere antes de la primera observación.
+- En Linux y macOS, `ps` da la hora de inicio con precisión de segundos: si un PID
+  se reutiliza en menos de 2 s, no se distingue al proceso nuevo del anterior.
 - En macOS, si la ruta de un navegador tiene espacios, su nombre no se reconoce
   como navegador headless.
-- En Linux y macOS, `huerfanos.mjs --cerrar`
-  cierra cada proceso registrado, no su subárbol.
+- `huerfanos.mjs --cerrar` cierra cada proceso registrado, no su subárbol.
 - Las fallas de la lista de procesos se prueban de forma simulada, con
   `PROCESOS_PRUEBA_LISTADO` y `PROCESOS_PRUEBA_FALLA_LISTA`.
 
@@ -225,8 +280,8 @@ navegadores reales del equipo.
 El `timeout` de Git Bash corta el proceso que lanzó, pero no su árbol: en
 Windows los hijos siguen vivos y sin dueño. Tampoco permite cerrar por PID y
 hora de inicio, ni distinguir los procesos de esta corrida de los de otras
-sesiones. `con-limite` registra el árbol desde que arranca y cierra exactamente
-esos procesos, incluso si un intermediario ya murió.
+sesiones. `con-limite` cierra solo los que comprobó que son suyos y, con el job de
+Windows, también los que dejó un intermediario que ya murió.
 
 ## Licencia
 
