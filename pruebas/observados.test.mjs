@@ -23,9 +23,11 @@ import {
   esperar,
   esperarCierre,
   estaVivo,
+  leerPid,
   limpiarVigilados,
   matarArbol,
   registrosDe,
+  vigilar,
   vigilarProceso,
 } from './ayudas.mjs';
 
@@ -412,11 +414,19 @@ test('si el observador se cae, no se le vuelve a pedir', SOLO_WINDOWS, (t) => {
 
 const DUERME = 'setInterval(() => {}, 1000);\n';
 
+// Cada PID que se imprime queda tambien en un archivo <pid>.pid: cuando la prueba los
+// mira, su padre puede haber muerto.
+const ANOTAR = "const anotar = (pid) => writeFileSync(new URL(pid + '.pid', import.meta.url), String(pid));";
+
 // Lanza un nieto desacoplado, imprime su PID y el propio, y termina.
 const INTERMEDIARIO = `
 import { spawn } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
+${ANOTAR}
 const nieto = spawn(process.execPath, [process.argv[2]], { stdio: 'ignore', detached: true, windowsHide: true });
 nieto.unref();
+anotar(nieto.pid);
+anotar(process.pid);
 process.stdout.write('nieto ' + nieto.pid + ' ' + process.pid + '\\n');
 setTimeout(() => process.exit(0), 4000);
 `;
@@ -424,9 +434,12 @@ setTimeout(() => process.exit(0), 4000);
 // Lanza al intermediario y un proceso corto cada 5 s.
 const COMANDO_REAL = `
 import { spawn } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
+${ANOTAR}
 spawn(process.execPath, [process.argv[2], process.argv[3]], { stdio: 'inherit', windowsHide: true });
 const corto = () => {
   const hijo = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 4000)'], { stdio: 'ignore', windowsHide: true });
+  anotar(hijo.pid);
   process.stdout.write('corto ' + hijo.pid + '\\n');
 };
 corto();
@@ -480,7 +493,13 @@ async function corridaReal({ conJob }) {
     });
     const [, pidNieto, pidIntermediario] = /^nieto (\d+) (\d+)$/m.exec(salida).map(Number);
     const pidCorto = Number(/^corto (\d+)$/m.exec(salida)[1]);
-    await vigilarProceso(pidNieto);
+    const deArchivo = [];
+    for (const pid of [pidNieto, pidIntermediario, pidCorto]) {
+      deArchivo.push(vigilar(await leerPid(path.join(estado, `${pid}.pid`))));
+    }
+    const [nietoAnotado, intermediarioReal] = deArchivo;
+    const nietoReal = await vigilarProceso(nietoAnotado);
+    assert.ok(nietoReal, 'el nieto no esta vivo');
     // Los PID de los que mueren se pueden reusar: se miran con su hora de inicio.
     const vistos = [];
     for (const pid of [pidNieto, pidIntermediario, pidCorto]) {
@@ -501,7 +520,7 @@ async function corridaReal({ conJob }) {
       });
     }
     const datos = await leer();
-    assert.equal(await estaVivo(intermediarioVisto.pid, intermediarioVisto.inicioMs), false);
+    assert.equal(await estaVivo(intermediarioReal), false);
     assert.ok(
       datos.descendientes.some((uno) => uno.pid === pidNieto && uno.inicioMs === nietoVisto.inicioMs),
       'el registro conserva al nieto',
@@ -523,11 +542,11 @@ async function corridaReal({ conJob }) {
 
     const codigo = await esperarCierre(cerrado, { limiteMs: 200000, descripcion: 'que venza el tiempo' });
     assert.equal(codigo, 124, errores);
-    await esperar(async () => !(await estaVivo(pidNieto, nietoVisto.inicioMs)), { descripcion: 'que se cierre el nieto' });
-    assert.equal(await estaVivo(ajeno.pid), true, 'el ajeno sigue vivo');
+    await esperar(async () => !(await estaVivo(nietoReal)), { descripcion: 'que se cierre el nieto' });
+    assert.equal(await estaVivo(ajeno), true, 'el ajeno sigue vivo');
     assert.equal((await registrosDe(estado)).length, 0);
   } finally {
-    if (corrida && corrida.exitCode === null) await matarArbol(corrida.pid);
+    if (corrida && corrida.exitCode === null) await matarArbol(corrida);
     ajeno.kill();
     await borrarEstado(estado);
   }
@@ -576,15 +595,17 @@ test('sin job, se cierra el nieto de un comando que ninguna lista alcanzo a ver'
     const reloj = await escribirScript(estado, 'reloj.mjs', RELOJ_ATRASADO.replace('ESPERA', JSON.stringify(espera)));
     const anotado = path.join(estado, 'nieto.pid');
     for (let vez = 1; vez <= 5; vez++) {
+      // Sin borrarlo se podria leer el PID de la vez anterior.
+      await fsp.rm(anotado, { force: true });
       const resultado = await ejecutarArchivo('--import', [pathToFileURL(reloj).href, CON_LIMITE, '--', process.execPath, comando, nieto, anotado], {
         env: entorno(estado, { PROCESOS_PRUEBA_SIN_OBSERVADOR: '1', PROCESOS_SIN_JOB: '1' }),
       });
       assert.equal(resultado.codigo, 1, resultado.errores);
       const esperaMs = Number(await fsp.readFile(espera, 'utf8'));
       assert.ok(esperaMs >= MARGEN_RELOJ_MS, `vez ${vez}: la hora de fin se tomo a los ${esperaMs} ms`);
-      const pidNieto = Number(await fsp.readFile(anotado, 'utf8'));
-      await vigilarProceso(pidNieto);
-      assert.equal(await estaVivo(pidNieto), false, `vez ${vez}: el nieto ${pidNieto} sigue vivo`);
+      const procesoNieto = await leerPid(anotado);
+      vigilar(procesoNieto);
+      assert.equal(await estaVivo(procesoNieto), false, `vez ${vez}: el nieto ${procesoNieto.pid} sigue vivo`);
     }
   } finally {
     await limpiarVigilados();

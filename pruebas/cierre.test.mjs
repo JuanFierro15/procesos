@@ -17,16 +17,19 @@ import {
 import {
   HUERFANOS,
   borrarEstado,
+  buscarEnArbol,
   crearEstado,
   durmiente,
   ejecutarArchivo,
   entorno,
   escribirRegistroFalso,
+  esperar,
   estaVivo,
   limpiarVigilados,
   procesos,
   registrosDe,
   vigilar,
+  vigilarProceso,
 } from './ayudas.mjs';
 
 const SOLO_WINDOWS = { skip: !esWindows() && 'solo Windows', timeout: 120000 };
@@ -40,19 +43,19 @@ function proceso(pid, ppid, inicioMs, nombre = 'node.exe', comando = `comando ${
 
 // Lanza procesos que duermen y los devuelve como los trae una lista.
 async function durmientes(cuantos) {
-  const pids = Array.from({ length: cuantos }, () => durmiente().pid);
-  const lista = await procesos();
-  return pids.map((pid) => {
-    const visto = lista.find((uno) => uno.pid === pid);
-    assert.ok(visto, `${pid} no salio en la lista`);
-    vigilar(pid, visto.inicioMs);
-    return visto;
-  });
+  const hijos = Array.from({ length: cuantos }, () => vigilar(durmiente()));
+  const vistos = [];
+  for (const hijo of hijos) {
+    const visto = await vigilarProceso(hijo);
+    assert.ok(visto, `${hijo.pid} no salio en la lista`);
+    vistos.push(visto);
+  }
+  return vistos;
 }
 
 const vivosDe = async (lista) => {
   const vivos = [];
-  for (const { pid, inicioMs } of lista) if (await estaVivo(pid, inicioMs)) vivos.push(pid);
+  for (const visto of lista) if (await estaVivo(visto)) vivos.push(visto.pid);
   return vivos;
 };
 
@@ -108,14 +111,15 @@ test('no cierra a los hijos del que cierra', EN_TODOS, async () => {
     "const h = require('child_process').spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], " +
     "{ detached: true, stdio: 'ignore', windowsHide: true }); h.unref(); console.log(h.pid); setInterval(()=>{},1000)";
   const padre = spawn(process.execPath, ['-e', script], { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
-  vigilar(padre.pid);
+  vigilar(padre);
   const pidHijo = Number(await new Promise((resolver) => padre.stdout.once('data', resolver)));
-  vigilar(pidHijo);
-  const lista = await procesos();
-  const [vistoPadre, vistoHijo] = [padre.pid, pidHijo].map((pid) => lista.find((uno) => uno.pid === pid));
-  vigilar(padre.pid, vistoPadre.inicioMs);
-  vigilar(pidHijo, vistoHijo.inicioMs);
+  const vistoHijo = await buscarEnArbol(padre, (uno) => uno.pid === pidHijo);
+  assert.ok(vistoHijo, 'el hijo no esta vivo');
+  vigilar(vistoHijo);
+  const vistoPadre = await vigilarProceso(padre);
   assert.deepEqual(await cerrarPorIdentidad([vistoPadre]), [vistoPadre]);
+  // En Linux sigue en la lista hasta que Node lo recoge.
+  await esperar(async () => !(await estaVivo(padre)), { limiteMs: 10000, descripcion: 'que muera el padre' });
   assert.deepEqual(await vivosDe([vistoPadre, vistoHijo]), [pidHijo]);
 });
 

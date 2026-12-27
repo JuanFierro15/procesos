@@ -14,7 +14,7 @@ const LIB = new URL('../lib/procesos.mjs', import.meta.url).href;
 const ESCENARIO = `
 import { spawn } from 'node:child_process';
 const [, , lib, modo] = process.argv;
-const { iniciarJob, listarProcesos } = await import(lib);
+const { iniciarJob, listarProcesos, mismaIdentidad } = await import(lib);
 const DUERME = ['-e', 'setInterval(() => {}, 1000)'];
 const OPCIONES = {
   heredada: { stdio: 'inherit' },
@@ -23,7 +23,6 @@ const OPCIONES = {
   comoLanzador: { stdio: ['pipe', 'pipe', 'pipe', 'pipe'], windowsHide: true },
 };
 const hostDe = (lista, pid) => lista.find((uno) => uno.ppid === pid && uno.nombre.toLowerCase() === 'conhost.exe');
-const vivo = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 const job = await iniciarJob();
 const hijo = spawn(process.execPath, DUERME, OPCIONES[modo]);
 try {
@@ -36,7 +35,8 @@ try {
   const ms = Date.now() - inicio;
   const pids = await job.cerrar();
   await new Promise((r) => setTimeout(r, 700));
-  process.stdout.write(JSON.stringify({ asignado, ms, pids, hijo: hijo.pid, hostMio: mio?.pid ?? null, hostSuyo: suyo?.pid ?? null, hostMioVivo: mio ? vivo(mio.pid) : null }) + '\\n');
+  const despues = await listarProcesos();
+  process.stdout.write(JSON.stringify({ asignado, ms, pids, hijo: hijo.pid, hostMio: mio?.pid ?? null, hostSuyo: suyo?.pid ?? null, hostMioVivo: mio ? despues.some((uno) => mismaIdentidad(uno, mio)) : null }) + '\\n');
 } finally {
   await job.cerrar();
   hijo.kill();

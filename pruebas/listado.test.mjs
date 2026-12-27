@@ -19,7 +19,6 @@ import {
   HUERFANOS,
   RAIZ,
   borrarEstado,
-  buscarProceso,
   crearEstado,
   durmiente,
   ejecutarArchivo,
@@ -27,10 +26,12 @@ import {
   escribirRegistroFalso,
   esperar,
   estaVivo,
+  leerPid,
   limpiarVigilados,
   matarArbol,
   registrosDe,
   vigilar,
+  vigilarProceso,
 } from './ayudas.mjs';
 
 const SOLO_WINDOWS = { skip: !esWindows() && 'solo Windows', timeout: 120000 };
@@ -262,11 +263,7 @@ function registroAbandonado(estado, pid, descendientes = []) {
 }
 
 async function durmienteVigilado() {
-  const hijo = durmiente();
-  vigilar(hijo.pid);
-  const proceso = await buscarProceso(hijo.pid);
-  vigilar(hijo.pid, proceso.inicioMs);
-  return proceso;
+  return vigilarProceso(vigilar(durmiente()));
 }
 
 function cerrarHuerfanos(estado, listado = '') {
@@ -284,14 +281,14 @@ test('C7: con el listado vacio dos veces --cerrar no cierra ni borra nada; con l
     assert.equal(sinLista.codigo, 0);
     assert.equal(sinLista.salida, 'cerrados: 0\n');
     assert.match(sinLista.errores, VACIA);
-    assert.equal(await estaVivo(vivo.pid), true);
+    assert.equal(await estaVivo(vivo), true);
     assert.equal((await registrosDe(estado)).length, 1);
 
     const conLista = await cerrarHuerfanos(estado);
     assert.equal(conLista.codigo, 0);
     assert.equal(conLista.salida, 'cerrados: 1\n');
     assert.equal(conLista.errores, '');
-    assert.equal(await estaVivo(vivo.pid), false);
+    assert.equal(await estaVivo(vivo), false);
     assert.equal((await registrosDe(estado)).length, 0);
   });
 });
@@ -303,7 +300,7 @@ test('C8: con el listado vacio no se borra el registro de un con-limite vivo', {
       [CON_LIMITE, '--minutos', '2', '--', process.execPath, '-e', 'setInterval(()=>{},1000)'],
       { env: entorno(estado), stdio: 'ignore', windowsHide: true },
     );
-    vigilar(conLimite.pid);
+    vigilar(conLimite);
     const cierre = new Promise((resolver) => conLimite.on('close', resolver));
     try {
       await esperar(async () => (await registrosDe(estado)).length === 1, { descripcion: 'el registro' });
@@ -313,7 +310,7 @@ test('C8: con el listado vacio no se borra el registro de un con-limite vivo', {
       const registros = await registrosDe(estado);
       assert.deepEqual(registros.map((registro) => registro.datos.pid), [conLimite.pid]);
     } finally {
-      await matarArbol(conLimite.pid);
+      await matarArbol(conLimite);
       await cierre;
     }
   });
@@ -328,7 +325,7 @@ test('C9: si el listado falla una vez, --cerrar cierra y limpia sin avisar', { t
       assert.equal(resultado.codigo, 0);
       assert.equal(resultado.salida, 'cerrados: 1\n', listado);
       assert.equal(resultado.errores, '', listado);
-      assert.equal(await estaVivo(vivo.pid), false);
+      assert.equal(await estaVivo(vivo), false);
       assert.equal((await registrosDe(estado)).length, 0);
     });
   }
@@ -366,7 +363,7 @@ test('C10: si falla el listado de despues de cerrar no se borra ningun registro;
       resultado.errores,
       /^no se pudo listar procesos despues de cerrar; los registros quedan: .*codigo 1: falla simulada\r?\nsegunda linea\r?\n$/,
     );
-    assert.equal(await estaVivo(vivo.pid), false);
+    assert.equal(await estaVivo(vivo), false);
     assert.equal((await registrosDe(estado)).length, 2);
 
     const siguiente = await cerrarHuerfanos(estado);
@@ -396,13 +393,13 @@ test('C12: con el listado final fallando dos veces, con-limite cierra el comando
       '--minutos', '0.05', '--', process.execPath, '-e', script, archivoPid,
     ]);
     const tardo = Date.now() - inicio;
-    const pidComando = Number(await fsp.readFile(archivoPid, 'utf8'));
-    vigilar(pidComando);
+    const comando = await leerPid(archivoPid);
+    vigilar(comando);
     assert.equal(resultado.codigo, 124, resultado.errores);
     assert.match(resultado.errores, /no se pudo listar procesos: .*codigo 1: falla simulada/);
     assert.match(resultado.errores, /el registro queda para huerfanos\.mjs/);
     assert.ok(tardo < 30000, `tardo ${tardo} ms`);
-    await esperar(async () => !(await estaVivo(pidComando)), { limiteMs: 10000, descripcion: 'que muera el comando' });
+    await esperar(async () => !(await estaVivo(comando)), { limiteMs: 10000, descripcion: 'que muera el comando' });
     assert.equal((await registrosDe(estado)).length, 1);
   });
   await conEstado(async (estado) => {
