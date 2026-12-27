@@ -805,6 +805,48 @@ for (const plataforma of SISTEMAS) {
     }
   });
 
+  test(`el PID de un antepasado muerto puede ser de un hijo de la prueba (${plataforma})`, async () => {
+    const ABUELO = 2000000002;
+    const lista = (inicioMs) => [
+      inventado(process.pid, PADRE, INICIO, 'node'),
+      inventado(PADRE, ABUELO, INICIO - 1, 'node'),
+      inventado(ABUELO, process.pid, inicioMs, 'durmiente'),
+      inventado(HIJO, ABUELO, inicioMs + 1, 'hijo'),
+    ];
+    const identidad = await identidadDeArchivo(ABUELO, INICIO + margen + 1);
+    // Hasta el margen puede ser el antepasado; un milisegundo despues ya no.
+    await conSistema(plataforma, { lista: lista(INICIO + margen), enUso: () => true }, async ({ cierres }) => {
+      assert.equal(await buscarProceso(identidad), null);
+      assert.equal(await matarArbol(identidad), false);
+      assert.deepEqual(cierres, []);
+    });
+    await conSistema(plataforma, { lista: lista(INICIO + margen + 1), enUso: () => true }, async ({ cierres }) => {
+      assert.equal((await buscarProceso(identidad)).comando, 'durmiente');
+      assert.equal(await matarArbol(identidad), true);
+      assert.deepEqual(cierres.sort(), [ABUELO, HIJO]);
+    });
+  });
+
+  test(`con la hora mal tampoco se toca a la prueba ni a un antepasado (${plataforma})`, async () => {
+    const despues = INICIO + margen + 1;
+    const prueba = inventado(process.pid, PADRE, INICIO, 'node');
+    const casos = [
+      // El padre figura despues que la prueba: el reloj retrocedio entre los dos.
+      [PADRE, [prueba, inventado(PADRE, 1, despues, 'node')]],
+      // La prueba sale dos veces, y la segunda como si fuera su propia hija.
+      [process.pid, [prueba, inventado(process.pid, process.pid, despues, 'node')]],
+    ];
+    for (const [pid, lista] of casos) {
+      const identidad = await identidadDeArchivo(pid, despues);
+      await conSistema(plataforma, { lista, enUso: () => true }, async ({ cierres }) => {
+        assert.equal(await buscarProceso(identidad), null);
+        assert.equal(await matarSolo(identidad), false);
+        assert.equal(await matarArbol(identidad), false);
+        assert.deepEqual(cierres, []);
+      });
+    }
+  });
+
   test(`si el listado falla (${plataforma}): se avisa de cada uno y se cierra al ChildProcess`, async () => {
     const lista = arbolFalso();
     const deLista = await identidadDeLista(plataforma, lista[2]);

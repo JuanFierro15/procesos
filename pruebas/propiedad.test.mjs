@@ -20,6 +20,7 @@ import {
   buscarProceso,
   crearEstado,
   durmiente,
+  durmienteVigilado,
   ejecutarArchivo,
   entorno,
   entornoVentana,
@@ -138,7 +139,7 @@ async function arrancar(estado, { modo = 'directo', opciones = [], node = [CON_L
   });
   yo.hijo = await vigilarProceso(await leerPid(archivoPid));
   assert.ok(yo.hijo, 'el hijo no esta vivo');
-  yo.ajeno = await vigilarProceso(vigilar(durmiente()));
+  yo.ajeno = await durmienteVigilado();
   yo.registrado = () =>
     esperar(
       async () => {
@@ -315,7 +316,7 @@ test('el host de una consola compartida no entra en el job aunque el PID de su p
     await esperar(async () => (quien = await buscarPorComando(usuario)), { descripcion: 'el que se queda en la consola' });
     vigilar(quien);
     assert.deepEqual([quien.ppid, quien.nombre], [p0.pid, 'node.exe']);
-    const dueno = await vigilarProceso(vigilar(durmiente()));
+    const dueno = await durmienteVigilado();
     let hosts = [];
     await esperar(
       async () => {
@@ -342,7 +343,7 @@ test('descartar mata al ayudante sin cerrar a nadie, y repetirlo no hace nada', 
   const job = await arrancarJob();
   assert.ok(job, 'no arranco el ayudante');
   vigilar(job);
-  const ajeno = await vigilarProceso(vigilar(durmiente()));
+  const ajeno = await durmienteVigilado();
   assert.equal(await estaVivo(job), true);
   await job.descartar();
   assert.equal(await estaVivo(job), false);
@@ -354,7 +355,7 @@ test('descartar mata al ayudante sin cerrar a nadie, y repetirlo no hace nada', 
 
 test('de un PID que ya no es del job no se dan ni la hora ni el nombre', SOLO_WINDOWS, async () => {
   await conEstado(async (estado) => {
-    const ajeno = await vigilarProceso(vigilar(durmiente()));
+    const ajeno = await durmienteVigilado();
     const copia = await copiaCon(estado, [['string antes = Miembros(job);', `string antes = "${ajeno.pid},2147483587";`]]);
     const { iniciarJob: iniciarCopia } = await import(pathToFileURL(path.join(copia, 'lib', 'procesos.mjs')).href);
     const job = await iniciarCopia();

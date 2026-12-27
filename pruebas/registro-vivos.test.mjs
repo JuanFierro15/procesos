@@ -8,7 +8,7 @@ import {
   HUERFANOS,
   borrarEstado,
   crearEstado,
-  durmiente,
+  durmienteVigilado,
   ejecutarArchivo,
   entorno,
   escribirRegistroFalso,
@@ -16,8 +16,6 @@ import {
   limpiarVigilados,
   procesos,
   registrosDe,
-  vigilar,
-  vigilarProceso,
 } from './ayudas.mjs';
 
 // Ningun sistema llega a estos PIDs: esos con-limite estan muertos.
@@ -36,10 +34,6 @@ async function conEstado(accion) {
 
 function abandonado(estado, pid, descendientes) {
   return escribirRegistroFalso(estado, { version: 2, pid, inicioMs: 1000, comando: 'x', etiqueta: 'x', descendientes });
-}
-
-async function durmienteVigilado() {
-  return vigilarProceso(vigilar(durmiente()));
 }
 
 const pidsRegistrados = async (estado) =>

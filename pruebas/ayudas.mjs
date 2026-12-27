@@ -122,10 +122,16 @@ function sinTerminar(hijo) {
 
 // Los que puede haber lanzado la prueba: ni ella, ni sus antepasados, ni quien
 // empezo antes. Los antepasados van aparte porque en Linux el margen los deja pasar.
+// Si uno ya murio, su PID puede ser de un hijo de la prueba, que empezo despues. Si es
+// de un nieto no se distingue de un antepasado con la hora mal: no se toca.
 function dePrueba(lista) {
   const propios = propiosDe(process.pid, lista);
+  const yo = lista.find((proceso) => proceso.pid === process.pid);
+  const esHijo = ({ ppid, inicioMs }) => ppid === process.pid && inicioMs > yo.inicioMs + margenMs();
+  const esPropio = (proceso) =>
+    proceso.pid === process.pid || (propios.has(proceso.pid) && !esHijo(proceso));
   const desdeMs = performance.timeOrigin - margenMs();
-  return lista.filter((proceso) => !propios.has(proceso.pid) && proceso.inicioMs >= desdeMs);
+  return lista.filter((proceso) => !esPropio(proceso) && proceso.inicioMs >= desdeMs);
 }
 
 async function listarDePrueba() {
@@ -360,6 +366,14 @@ export function durmiente() {
     windowsHide: true,
   });
   return hijo;
+}
+
+export async function durmienteVigilado() {
+  const hijo = vigilar(durmiente());
+  const proceso = await vigilarProceso(hijo);
+  if (proceso) return proceso;
+  const { pid, exitCode, signalCode } = hijo;
+  throw new Error(`el durmiente ${pid} no salio en la lista (codigo ${exitCode}, senal ${signalCode})`);
 }
 
 // Espera el codigo de cierre de un proceso y falla si no llega dentro del limite.

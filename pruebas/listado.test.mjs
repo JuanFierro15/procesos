@@ -20,7 +20,7 @@ import {
   RAIZ,
   borrarEstado,
   crearEstado,
-  durmiente,
+  durmienteVigilado,
   ejecutarArchivo,
   entorno,
   escribirRegistroFalso,
@@ -31,7 +31,6 @@ import {
   matarArbol,
   registrosDe,
   vigilar,
-  vigilarProceso,
 } from './ayudas.mjs';
 
 const SOLO_WINDOWS = { skip: !esWindows() && 'solo Windows', timeout: 120000 };
@@ -260,10 +259,6 @@ test('C6: el script real lista bien mientras nacen y mueren procesos', SOLO_WIND
 // Un registro cuyo con-limite ya no existe.
 function registroAbandonado(estado, pid, descendientes = []) {
   return escribirRegistroFalso(estado, { version: 2, pid, inicioMs: 1, comando: 'viejo', etiqueta: 'prueba', descendientes });
-}
-
-async function durmienteVigilado() {
-  return vigilarProceso(vigilar(durmiente()));
 }
 
 function cerrarHuerfanos(estado, listado = '') {
