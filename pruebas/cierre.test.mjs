@@ -117,6 +117,7 @@ test('no cierra a los hijos del que cierra', EN_TODOS, async () => {
   assert.ok(vistoHijo, 'el hijo no esta vivo');
   vigilar(vistoHijo);
   const vistoPadre = await vigilarProceso(padre);
+  assert.ok(vistoPadre, 'el padre no esta vivo');
   assert.deepEqual(await cerrarPorIdentidad([vistoPadre]), [vistoPadre]);
   // En Linux sigue en la lista hasta que Node lo recoge.
   await esperar(async () => !(await estaVivo(padre)), { limiteMs: 10000, descripcion: 'que muera el padre' });

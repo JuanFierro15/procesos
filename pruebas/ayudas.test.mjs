@@ -880,8 +880,8 @@ for (const plataforma of SISTEMAS) {
         return lineas;
       };
       await conSistema(plataforma, { lista, falla: true, enUso }, async ({ cierres, errores }) => {
-        await assert.rejects(estaVivo(deLista), /falla simulada/);
-        await assert.rejects(estaVivo(deArchivo), /falla simulada/);
+        await assert.rejects(estaVivo(deLista), { name: 'Error', message: /falla simulada/ });
+        await assert.rejects(estaVivo(deArchivo), { name: 'Error', message: /falla simulada/ });
         assert.deepEqual(errores, []);
 
         assert.equal(await matarSolo(deLista), false);
@@ -1328,7 +1328,7 @@ test('buscarPorComando exige una carpeta de crearEstado() y que haya uno solo', 
     await conSistema(process.platform, { lista }, async () => {
       await assert.rejects(
         buscarPorComando(estado),
-        new RegExp(`PID ${HIJO} \\(uno\\), PID ${NIETO} \\(dos\\)`),
+        { name: 'Error', message: new RegExp(`PID ${HIJO} \\(uno\\), PID ${NIETO} \\(dos\\)`) },
       );
       assert.equal((await buscarPorComando(`${estado} -x`)).pid, NIETO);
       assert.equal(await buscarPorComando(`${estado} -y`), null);

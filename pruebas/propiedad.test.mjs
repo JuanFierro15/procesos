@@ -240,7 +240,9 @@ test('el job solo acepta a un hijo de quien lanzo al ayudante, y dice quienes er
     const intermedio = spawn(process.execPath, [comando, estado, 'directo'], { stdio: 'ignore', windowsHide: true });
     vigilar(intermedio);
     const nieto = await vigilarProceso(await leerPid(path.join(estado, 'hijo.pid')));
+    assert.ok(nieto, 'el nieto no esta vivo');
     const visto = await vigilarProceso(propio);
+    assert.ok(visto, 'el propio no esta vivo');
     const salio = new Promise((resolver) => propio.on('exit', resolver));
 
     const job = await iniciarJob();
@@ -774,6 +776,7 @@ test('sin job, una lista pedida antes de lanzar el comando no cuenta aunque lleg
     });
     // En esa lista el PID del comando era de otro, que era el padre del ajeno.
     const comando = await buscarEnArbol(corrida.proceso, (uno) => uno.pid === corrida.hijo.ppid);
+    assert.ok(comando, 'el comando no esta vivo');
     const lista = [comando, { ...corrida.ajeno, ppid: comando.pid }];
     await fsp.writeFile(path.join(estado, 'tarde.tmp'), JSON.stringify(lista));
     await fsp.rename(path.join(estado, 'tarde.tmp'), path.join(estado, 'tarde.json'));
@@ -796,6 +799,7 @@ test('si no se pudo leer la hora propia, el registro lleva la del arranque', { t
       extra: { PROCESOS_PRUEBA_LISTADO: 'falla,falla' },
     });
     const real = await buscarProceso(corrida.proceso);
+    assert.ok(real, 'con-limite no esta vivo');
     const [registro] = await registrosDe(estado);
     const diferencia = Math.abs(registro.datos.inicioMs - real.inicioMs);
     assert.ok(diferencia <= 2000, `${diferencia} ms`);
