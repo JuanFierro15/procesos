@@ -13,6 +13,7 @@ import {
   entorno,
   escribirRegistroFalso,
   esperar,
+  matarArbol,
   registrosDe,
 } from './ayudas.mjs';
 
@@ -119,22 +120,12 @@ for (const [caso, argumentos] of [
     t.after(async () => {
       if (antes === undefined) delete process.env.COLUMNS;
       else process.env.COLUMNS = antes;
-      try {
-        // Con `detached` es su propio grupo: tambien cae el comando que lanzo.
-        if (corrida) process.kill(-corrida.pid, 'SIGKILL');
-      } catch (error) {
-        if (error.code !== 'ESRCH') throw error;
-      }
+      if (corrida) await matarArbol(corrida);
       await borrarEstado(estado);
     });
     const enlace = path.join(estado, 'limite');
     await fsp.symlink(CON_LIMITE, enlace);
-    // El limite es por si cortan la prueba: con `detached` no le llega el Ctrl+C.
-    corrida = spawn(process.execPath, [enlace, '--minutos', '2', ...argumentos], {
-      env: entorno(estado),
-      stdio: 'ignore',
-      detached: true,
-    });
+    corrida = spawn(process.execPath, [enlace, ...argumentos], { env: entorno(estado), stdio: 'ignore' });
     const cerrado = new Promise((resolver) => corrida.on('close', resolver));
     let registro = null;
     await esperar(async () => Boolean((registro = (await registrosDe(estado))[0]?.datos)), {
