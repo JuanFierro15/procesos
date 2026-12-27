@@ -14,6 +14,7 @@ import {
   elegirHuerfanos,
   elegirSinComprobar,
   esperarQueMueran,
+  leerRegistro,
   leerRegistros,
   listarProcesos,
   propiosDe,
@@ -102,8 +103,16 @@ async function main() {
     for (const registro of registros) {
       if (!listaParaBorrar) break;
       if (conLimiteVivo(registro, listaParaBorrar)) continue;
+      // Pudo cambiar desde que se leyo. Su con-limite ya no esta: nadie mas lo escribe.
+      let actual;
+      try {
+        actual = await leerRegistro(registro.archivo);
+      } catch (error) {
+        process.stderr.write(`no se pudo volver a leer ${registro.archivo}; queda: ${error.message}\n`);
+      }
+      if (!actual) continue;
       // El registro es lo unico que dice que esos procesos eran nuestros.
-      const vivos = vivosDeRegistro(registro, listaParaBorrar);
+      const vivos = vivosDeRegistro(actual, listaParaBorrar);
       if (vivos.length > 0) {
         const cuales = vivos.map((vivo) => `${vivo.pid} ${vivo.nombre}`.trim()).join(', ');
         const motivo =
