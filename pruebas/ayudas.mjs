@@ -41,6 +41,7 @@ const vigilados = new Set();
 const estados = [];
 const identidades = new WeakSet();
 const jobs = new WeakMap(); // job -> identidad de su ayudante
+const hijos = new Set(); // cada ChildProcess que recibieron las ayudas
 
 export async function crearEstado() {
   const estado = await fsp.mkdtemp(path.join(os.tmpdir(), 'procesos-prueba-'));
@@ -99,6 +100,7 @@ function crearIdentidad(datos) {
 
 // El ChildProcess o la identidad de `quien`. Todo lo demas lanza.
 function comprobar(quien) {
+  if (quien instanceof ChildProcess) hijos.add(quien);
   if (quien instanceof ChildProcess || identidades.has(quien)) return quien;
   if (jobs.has(quien)) return jobs.get(quien);
   throw new TypeError('se espera un ChildProcess, una identidad de ayudas.mjs o un job de arrancarJob');
@@ -122,16 +124,13 @@ function sinTerminar(hijo) {
 
 // Los que puede haber lanzado la prueba: ni ella, ni sus antepasados, ni quien
 // empezo antes. Los antepasados van aparte porque en Linux el margen los deja pasar.
-// Si uno ya murio, su PID puede ser de un hijo de la prueba, que empezo despues. Si es
-// de un nieto no se distingue de un antepasado con la hora mal: no se toca.
+// Si uno ya murio, su PID puede ser de un proceso de la prueba: solo es seguro si es de
+// un ChildProcess sin terminar. Los demas no se tocan.
 function dePrueba(lista) {
   const propios = propiosDe(process.pid, lista);
-  const yo = lista.find((proceso) => proceso.pid === process.pid);
-  const esHijo = ({ ppid, inicioMs }) => ppid === process.pid && inicioMs > yo.inicioMs + margenMs();
-  const esPropio = (proceso) =>
-    proceso.pid === process.pid || (propios.has(proceso.pid) && !esHijo(proceso));
+  for (const hijo of hijos) if (sinTerminar(hijo)) propios.delete(hijo.pid);
   const desdeMs = performance.timeOrigin - margenMs();
-  return lista.filter((proceso) => !esPropio(proceso) && proceso.inicioMs >= desdeMs);
+  return lista.filter((proceso) => !propios.has(proceso.pid) && proceso.inicioMs >= desdeMs);
 }
 
 async function listarDePrueba() {

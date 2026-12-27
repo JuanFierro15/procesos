@@ -18,6 +18,7 @@ import {
   crearEstado,
   dormir,
   durmiente,
+  durmienteVigilado,
   ejecutarArchivo,
   escribirScript,
   esperar,
@@ -806,44 +807,49 @@ for (const plataforma of SISTEMAS) {
   });
 
   test(`el PID de un antepasado muerto puede ser de un hijo de la prueba (${plataforma})`, async () => {
-    const ABUELO = 2000000002;
-    const lista = (inicioMs) => [
-      inventado(process.pid, PADRE, INICIO, 'node'),
-      inventado(PADRE, ABUELO, INICIO - 1, 'node'),
-      inventado(ABUELO, process.pid, inicioMs, 'durmiente'),
-      inventado(HIJO, ABUELO, inicioMs + 1, 'hijo'),
-    ];
-    const identidad = await identidadDeArchivo(ABUELO, INICIO + margen + 1);
-    // Hasta el margen puede ser el antepasado; un milisegundo despues ya no.
-    await conSistema(plataforma, { lista: lista(INICIO + margen), enUso: () => true }, async ({ cierres }) => {
-      assert.equal(await buscarProceso(identidad), null);
-      assert.equal(await matarArbol(identidad), false);
-      assert.deepEqual(cierres, []);
-    });
-    await conSistema(plataforma, { lista: lista(INICIO + margen + 1), enUso: () => true }, async ({ cierres }) => {
-      assert.equal((await buscarProceso(identidad)).comando, 'durmiente');
-      assert.equal(await matarArbol(identidad), true);
-      assert.deepEqual(cierres.sort(), [ABUELO, HIJO]);
-    });
+    const hijo = durmiente();
+    try {
+      // En la lista, el hijo se ve igual que un abuelo vivo con la hora mal.
+      const lista = [
+        inventado(process.pid, PADRE, INICIO, 'node'),
+        inventado(PADRE, hijo.pid, INICIO - 1, 'node'),
+        inventado(hijo.pid, process.pid, INICIO + 5000, 'durmiente'),
+        inventado(NIETO, hijo.pid, INICIO + 5001, 'nieto'),
+      ];
+      const identidad = await identidadDeArchivo(hijo.pid, INICIO + 5000);
+      const noSeToca = () =>
+        conSistema(plataforma, { lista, enUso: () => true }, async ({ cierres }) => {
+          assert.equal(await buscarProceso(identidad), null);
+          assert.equal(await matarSolo(identidad), false);
+          assert.equal(await matarArbol(identidad), false);
+          assert.deepEqual(cierres, []);
+        });
+      // Las ayudas todavia no recibieron el ChildProcess: podria ser el abuelo.
+      await noSeToca();
+      await conSistema(plataforma, { lista, enUso: () => true }, async ({ cierres }) => {
+        assert.equal((await buscarProceso(hijo)).comando, 'durmiente');
+        assert.equal((await buscarProceso(identidad)).comando, 'durmiente');
+        assert.equal(await matarArbol(hijo), true);
+        assert.deepEqual(cierres, [NIETO]);
+      });
+      // Cuando termina, su PID ya puede ser de otro.
+      await terminar(hijo);
+      await noSeToca();
+    } finally {
+      await terminar(hijo);
+    }
   });
 
-  test(`con la hora mal tampoco se toca a la prueba ni a un antepasado (${plataforma})`, async () => {
-    const despues = INICIO + margen + 1;
-    const prueba = inventado(process.pid, PADRE, INICIO, 'node');
-    const casos = [
-      // El padre figura despues que la prueba: el reloj retrocedio entre los dos.
-      [PADRE, [prueba, inventado(PADRE, 1, despues, 'node')]],
-      // La prueba sale dos veces, y la segunda como si fuera su propia hija.
-      [process.pid, [prueba, inventado(process.pid, process.pid, despues, 'node')]],
-    ];
-    for (const [pid, lista] of casos) {
-      const identidad = await identidadDeArchivo(pid, despues);
-      await conSistema(plataforma, { lista, enUso: () => true }, async ({ cierres }) => {
-        assert.equal(await buscarProceso(identidad), null);
-        assert.equal(await matarSolo(identidad), false);
-        assert.equal(await matarArbol(identidad), false);
-        assert.deepEqual(cierres, []);
-      });
+  test(`durmienteVigilado falla si el durmiente no sale en la lista (${plataforma})`, async () => {
+    try {
+      await conSistema(plataforma, { lista: laPrueba() }, () =>
+        assert.rejects(durmienteVigilado(), {
+          name: 'Error',
+          message: /^el durmiente \d+ no salio en la lista \(codigo null, senal null\)$/,
+        }),
+      );
+    } finally {
+      await limpiarVigilados();
     }
   });
 
