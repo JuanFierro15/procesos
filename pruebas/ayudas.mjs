@@ -324,6 +324,20 @@ export function vigilar(quien) {
   return quien;
 }
 
+// Para un finally: cierra con su arbol al que escribio su PID en ese archivo. Si no hay
+// un PID no lo espera, y si no se puede leer avisa: lanzar taparia el error de la prueba.
+export async function cerrarDeArchivo(archivo) {
+  let quien;
+  try {
+    if (!esPid(Number(await fsp.readFile(archivo, 'utf8')))) return;
+    quien = await leerPid(archivo);
+  } catch (error) {
+    if (error.code !== 'ENOENT') avisar(`el que escribio su PID en ${path.basename(archivo)}`, error);
+    return;
+  }
+  await matarArbol(vigilar(quien));
+}
+
 export async function vigilarProceso(quien) {
   const proceso = await buscarProceso(quien);
   if (proceso) vigilar(proceso);

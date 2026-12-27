@@ -2,13 +2,14 @@
 // problema sin job, intentos de romper iniciarJob y argumentos en el borde.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, promises as fsp, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { once } from 'node:events';
 import { spawn } from 'node:child_process';
 import {
   CON_LIMITE,
   RAIZ,
+  arrancarJob,
   borrarEstado,
   crearEstado,
   durmiente,
@@ -16,12 +17,13 @@ import {
   ejecutarArchivo,
   entorno,
   estaVivo,
+  leerPid,
   limpiarVigilados,
   matarArbol,
   matarSolo,
+  pidEnUso,
   vigilar,
 } from '../pruebas/ayudas.mjs';
-import { iniciarJob } from '../lib/procesos.mjs';
 
 const WIN = process.platform === 'win32';
 
@@ -84,12 +86,8 @@ test(
       );
       // Se lee y se vigila al nieto antes de la asercion del codigo: si esa
       // asercion falla, el finally lo mata igual.
-      await esperar(
-        () => existsSync(archivoPid) && readFileSync(archivoPid, 'utf8').trim() !== '',
-        { limiteMs: 20000 },
-      );
-      const pidNieto = Number(readFileSync(archivoPid, 'utf8').trim());
-      vigilar(pidNieto);
+      const procesoNieto = await leerPid(archivoPid);
+      vigilar(procesoNieto);
       // Con el modo sin job con-limite sale 0 igual que con job.
       assert.equal(resultado.codigo, 0, resultado.errores);
       assert.ok(existsSync(archivoPid), 'el nieto nunca escribio su pid');
@@ -97,9 +95,9 @@ test(
       // observador estaba apagado y no hay job. Con job no ocurre (ver C2).
       await new Promise((r) => setTimeout(r, 5000));
       assert.equal(
-        await estaVivo(pidNieto),
+        await estaVivo(procesoNieto),
         true,
-        `el nieto ${pidNieto} murio sin job: no reproduce procesos#4`,
+        `el nieto ${procesoNieto.pid} murio sin job: no reproduce procesos#4`,
       );
     } finally {
       await limpiarVigilados();
@@ -117,10 +115,10 @@ test(
     let dormilon = null;
     let job = null;
     try {
-      job = await iniciarJob({});
+      job = await arrancarJob({});
       assert.ok(job, 'iniciarJob devolvio null en Windows');
       dormilon = durmiente();
-      vigilar(dormilon.pid);
+      vigilar(dormilon);
       // Repetir la accion: asignar el mismo pid dos veces.
       assert.equal(await job.asignar(dormilon.pid), true);
       assert.equal(await job.asignar(dormilon.pid), true, 'asignar repetido fallo');
@@ -131,7 +129,7 @@ test(
       // Con el exit y no con estaVivo: Windows lo da por muerto un instante antes
       // de sacarlo del job.
       const salio = once(dormilon, 'exit');
-      assert.equal(await matarSolo(dormilon.pid), true);
+      assert.equal(await matarSolo(dormilon), true);
       await salio;
       const cerradosTrasMuerte = await job.cerrar();
       assert.ok(Array.isArray(cerradosTrasMuerte), JSON.stringify(cerradosTrasMuerte));
@@ -142,17 +140,17 @@ test(
       assert.equal(await job.cerrar(), null, 'el segundo cerrar no devolvio null');
 
       // Ayudante muerto de golpe: cerrar() devuelve null sin colgarse.
-      job = await iniciarJob({});
+      job = await arrancarJob({});
       assert.ok(job);
-      await esperar(async () => await estaVivo(job.pid), { limiteMs: 10000 });
-      assert.equal(await matarSolo(job.pid), true);
+      await esperar(async () => await estaVivo(job), { limiteMs: 10000 });
+      assert.equal(await matarSolo(job), true);
       const cerradoMuerto = await job.cerrar();
       assert.equal(cerradoMuerto, null, 'cerrar con ayudante muerto devolvio algo');
     } finally {
-      if (dormilon && (await estaVivo(dormilon.pid))) await matarArbol(dormilon.pid);
-      if (job && (await estaVivo(job.pid))) {
+      if (dormilon && (await estaVivo(dormilon))) await matarArbol(dormilon);
+      if (job && (await pidEnUso(job.pid))) {
         await job.cerrar();
-        if (await estaVivo(job.pid)) await matarSolo(job.pid);
+        if (await pidEnUso(job.pid)) await matarSolo(job);
       }
       await limpiarVigilados();
       if (previoSin === undefined) delete process.env.PROCESOS_SIN_JOB;
@@ -206,7 +204,7 @@ test(
   async () => {
     const estado = await crearEstado();
     let hijoConLimite = null;
-    let pidNieto = null;
+    let procesoNieto = null;
     try {
       const archivoPid = path.join(estado, 'nieto.pid');
       const nieto = await escribirScript(estado, 'nieto.mjs', NIETO);
@@ -232,24 +230,24 @@ setInterval(() => {}, 1000);
       hijoConLimite.stderr.setEncoding('utf8');
       hijoConLimite.stdout.resume();
       hijoConLimite.stderr.resume();
-      await esperar(async () => existsSync(archivoPid), { limiteMs: 20000 });
-      pidNieto = Number(readFileSync(archivoPid, 'utf8').trim());
-      vigilar(pidNieto);
-      assert.equal(await matarSolo(hijoConLimite.pid), true);
-      const murio = await esperar(async () => !(await estaVivo(pidNieto)), {
+      procesoNieto = await leerPid(archivoPid);
+      vigilar(procesoNieto);
+      assert.equal(await estaVivo(procesoNieto), true);
+      assert.equal(await matarSolo(hijoConLimite), true);
+      const murio = await esperar(async () => !(await estaVivo(procesoNieto)), {
         limiteMs: 10000,
         pasoMs: 250,
       });
-      assert.equal(murio, true, `el nieto ${pidNieto} siguio vivo tras matar a con-limite`);
+      assert.equal(murio, true, `el nieto ${procesoNieto.pid} siguio vivo tras matar a con-limite`);
       // La muerte no vino de huerfanos.mjs: con-limite ya estaba muerto, nadie
       // lanzo esa herramienta (es manual) y la ultima linea del log de salida
       // estandar no muestra ninguna invocacion: fue el cierre del job.
-      assert.equal(await estaVivo(hijoConLimite.pid), false);
+      assert.equal(await estaVivo(hijoConLimite), false);
     } finally {
-      if (hijoConLimite && (await estaVivo(hijoConLimite.pid))) {
-        await matarArbol(hijoConLimite.pid);
+      if (hijoConLimite && (await estaVivo(hijoConLimite))) {
+        await matarArbol(hijoConLimite);
       }
-      if (pidNieto && (await estaVivo(pidNieto))) await matarArbol(pidNieto);
+      if (procesoNieto && (await pidEnUso(procesoNieto.pid))) await matarArbol(procesoNieto);
       await limpiarVigilados();
       await borrarEstado(estado);
     }

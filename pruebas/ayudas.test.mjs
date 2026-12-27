@@ -14,6 +14,7 @@ import {
   buscarEnArbol,
   buscarPorComando,
   buscarProceso,
+  cerrarDeArchivo,
   crearEstado,
   dormir,
   durmiente,
@@ -1176,6 +1177,69 @@ test('leerPid espera un PID valido, y su identidad sirve hasta que el proceso te
     assert.equal(await matarSolo(identidad), false);
   } finally {
     if (hijo) await terminar(hijo);
+    await borrarEstado(estado);
+  }
+});
+
+test('cerrarDeArchivo no espera si no hay un PID escrito', async () => {
+  const estado = await crearEstado();
+  const archivo = path.join(estado, 'pid');
+  try {
+    await conSistema(process.platform, {}, async (anotado) => {
+      await cerrarDeArchivo(archivo);
+      for (const texto of ['', '\n', 'abc', '0']) {
+        await fsp.writeFile(archivo, texto);
+        await cerrarDeArchivo(archivo);
+      }
+      assert.equal(anotado.listados, 0);
+      assert.deepEqual(anotado.errores, []);
+    });
+  } finally {
+    await borrarEstado(estado);
+  }
+});
+
+test('cerrarDeArchivo avisa, sin lanzar, si no puede leer el archivo', async () => {
+  const estado = await crearEstado();
+  try {
+    // Una carpeta existe, pero no se lee como archivo.
+    await fsp.mkdir(path.join(estado, 'pid'));
+    await conSistema(process.platform, {}, async ({ cierres, errores }) => {
+      await cerrarDeArchivo(path.join(estado, 'pid'));
+      assert.deepEqual(cierres, []);
+      assert.equal(errores.length, 1);
+      assert.match(errores[0], /^puede haber quedado vivo: el que escribio su PID en pid: EISDIR/);
+    });
+  } finally {
+    await borrarEstado(estado);
+  }
+});
+
+test('cerrarDeArchivo cierra el arbol del que escribio su PID; si falla el listado, queda vigilado', async () => {
+  const estado = await crearEstado();
+  const archivo = path.join(estado, 'pid');
+  const visto = (INICIO + 200) / 1000;
+  const suyos = [RAIZ_FALSA, HIJO, NIETO];
+  try {
+    await fsp.writeFile(archivo, String(RAIZ_FALSA));
+    await fsp.utimes(archivo, visto, visto);
+    for (const plataforma of SISTEMAS) {
+      const opciones = { lista: arbolFalso(), enUso: () => true };
+      await conSistema(plataforma, opciones, async ({ cierres }) => {
+        await cerrarDeArchivo(archivo);
+        assert.deepEqual(cierres.sort(), suyos, plataforma);
+        await limpiarVigilados();
+      });
+      // Los tres intentos de listar, y cada uno reintenta una vez por su cuenta.
+      await conSistema(plataforma, { ...opciones, falla: 6 }, async ({ cierres, errores }) => {
+        await cerrarDeArchivo(archivo);
+        assert.deepEqual(cierres, [], plataforma);
+        assert.equal(errores.length, 1, plataforma);
+        await limpiarVigilados();
+        assert.deepEqual(cierres.sort(), suyos, plataforma);
+      });
+    }
+  } finally {
     await borrarEstado(estado);
   }
 });

@@ -9,7 +9,10 @@ import {
   CON_LIMITE,
   CON_LIMITE_EN_VENTANA,
   RAIZ,
+  arrancarJob,
   borrarEstado,
+  buscarEnArbol,
+  cerrarDeArchivo,
   crearEstado,
   dormir,
   durmiente,
@@ -20,9 +23,9 @@ import {
   estaVivo,
   limpiarVigilados,
   matarSolo,
+  pidEnUso,
   vigilar,
 } from '../pruebas/ayudas.mjs';
-import { iniciarJob } from '../lib/procesos.mjs';
 
 const WIN = process.platform === 'win32';
 
@@ -149,10 +152,12 @@ async function conEstado(prueba) {
   }
 }
 
+// Con pidEnUso y no con estaVivo: si falla el listado, estaVivo lanza y taparia el error
+// de la prueba. matarSolo comprueba que sea el mismo.
 async function cerrarJob(job) {
   if (!job) return;
   await job.cerrar();
-  if (await estaVivo(job.pid)) await matarSolo(job.pid);
+  if (await pidEnUso(job.pid)) await matarSolo(job);
 }
 
 function leerLineasDe(hijo) {
@@ -204,10 +209,10 @@ test(
       let dormilon = null;
       try {
         dormilon = durmiente();
-        vigilar(dormilon.pid);
-        job = await iniciarJob({ ayudante: [process.execPath, falso, marca], plazoMs: 500 });
+        vigilar(dormilon);
+        job = await arrancarJob({ ayudante: [process.execPath, falso, marca], plazoMs: 500 });
         assert.ok(job, 'iniciarJob devolvio null');
-        vigilar(job.pid);
+        vigilar(job);
         const inicio = Date.now();
         const asignado = await job.asignar(dormilon.pid);
         const ms = Date.now() - inicio;
@@ -222,7 +227,7 @@ test(
         assert.deepEqual(cerrados, [11, 22], `cerrar devolvio ${JSON.stringify(cerrados)}`);
       } finally {
         await cerrarJob(job);
-        if (dormilon && (await estaVivo(dormilon.pid))) await matarSolo(dormilon.pid);
+        if (dormilon && (await estaVivo(dormilon))) await matarSolo(dormilon);
       }
     });
   },
@@ -239,11 +244,11 @@ test(
       let dormilon = null;
       try {
         dormilon = durmiente();
-        vigilar(dormilon.pid);
+        vigilar(dormilon);
         // Con holgura: aqui se mira el orden, no el plazo.
-        job = await iniciarJob({ ayudante: [process.execPath, falso, registro], plazoMs: 10000 });
+        job = await arrancarJob({ ayudante: [process.execPath, falso, registro], plazoMs: 10000 });
         assert.ok(job, 'iniciarJob devolvio null');
-        vigilar(job.pid);
+        vigilar(job);
         const inicio = Date.now();
         const [asignado, cerrados] = await Promise.all([job.asignar(dormilon.pid), job.cerrar()]);
         const ms = Date.now() - inicio;
@@ -256,7 +261,7 @@ test(
         assert.equal(lineas.length, 2, `llegaron lineas de mas: ${JSON.stringify(lineas)}`);
       } finally {
         await cerrarJob(job);
-        if (dormilon && (await estaVivo(dormilon.pid))) await matarSolo(dormilon.pid);
+        if (dormilon && (await estaVivo(dormilon))) await matarSolo(dormilon);
       }
     });
   },
@@ -271,9 +276,9 @@ test(
       for (let vuelta = 1; vuelta <= 20; vuelta++) {
         let job = null;
         try {
-          job = await iniciarJob({ ayudante: [process.execPath, falso], plazoMs: 500 });
+          job = await arrancarJob({ ayudante: [process.execPath, falso], plazoMs: 500 });
           assert.ok(job, `vuelta ${vuelta}: iniciarJob devolvio null`);
-          vigilar(job.pid);
+          vigilar(job);
           const cerrados = await job.cerrar();
           assert.deepEqual(cerrados, [44, 55], `vuelta ${vuelta}: ${JSON.stringify(cerrados)}`);
         } finally {
@@ -293,15 +298,16 @@ test(
       const falso = await escribirScript(estado, 'mudo.cjs', MUDO);
       let job = null;
       try {
-        job = await iniciarJob({ ayudante: [process.execPath, falso, registro], plazoMs: 500 });
+        job = await arrancarJob({ ayudante: [process.execPath, falso, registro], plazoMs: 500 });
         assert.ok(job, 'iniciarJob devolvio null');
-        vigilar(job.pid);
+        vigilar(job);
+        assert.equal(await estaVivo(job), true);
         const inicio = Date.now();
         const primero = await job.cerrar();
         const ms = Date.now() - inicio;
         assert.equal(primero, null, `primer cerrar devolvio ${JSON.stringify(primero)}`);
         assert.ok(ms < 1500, `el primer cerrar tardo ${ms} ms`);
-        await esperar(async () => !(await estaVivo(job.pid)), {
+        await esperar(async () => !(await estaVivo(job)), {
           limiteMs: 2000,
           descripcion: 'que el ayudante falso muera',
         });
@@ -335,16 +341,16 @@ test(
       let dormilon = null;
       let guardian = null;
       try {
-        job = await iniciarJob();
+        job = await arrancarJob();
         assert.ok(job, 'iniciarJob devolvio null');
-        vigilar(job.pid);
+        vigilar(job);
         for (const valor of [0, -3, 1.5, 'x']) {
           const asignado = await job.asignar(valor);
           assert.equal(asignado, false, `asignar(${JSON.stringify(valor)}) devolvio ${asignado}`);
         }
-        assert.equal(await estaVivo(job.pid), true, 'el ayudante real murio con pids invalidos');
+        assert.equal(await estaVivo(job), true, 'el ayudante real murio con pids invalidos');
         dormilon = durmiente();
-        vigilar(dormilon.pid);
+        vigilar(dormilon);
         const asignado = await job.asignar(dormilon.pid);
         assert.equal(asignado, true, 'asignar valido fallo tras los invalidos');
 
@@ -354,20 +360,20 @@ test(
           ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', ruta],
           { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true },
         );
-        vigilar(guardian.pid);
+        vigilar(guardian);
         const siguiente = leerLineasDe(guardian);
         assert.equal(await siguienteLinea(siguiente), 'listo');
         guardian.stdin.write('asignar abc\n');
         assert.equal(await siguienteLinea(siguiente), 'error 87');
-        assert.equal(await estaVivo(guardian.pid), true, 'el guardian murio con asignar abc');
+        assert.equal(await estaVivo(guardian), true, 'el guardian murio con asignar abc');
         guardian.stdin.write('asignar abc\n');
         assert.equal(await siguienteLinea(siguiente), 'error 87', 'la segunda asignar abc fallo');
         guardian.stdin.write('cerrar\n');
         assert.match(await siguienteLinea(siguiente), /^cerrados/);
       } finally {
-        if (guardian && (await estaVivo(guardian.pid))) await matarSolo(guardian.pid);
+        if (guardian && (await estaVivo(guardian))) await matarSolo(guardian);
         await cerrarJob(job);
-        if (dormilon && (await estaVivo(dormilon.pid))) await matarSolo(dormilon.pid);
+        if (dormilon && (await estaVivo(dormilon))) await matarSolo(dormilon);
       }
     });
   },
@@ -385,9 +391,9 @@ test(
       // Lista de borde: solo el ultimo elemento es un pid valido.
       let job = null;
       try {
-        job = await iniciarJob({ ayudante: [process.execPath, borde], plazoMs: 500 });
+        job = await arrancarJob({ ayudante: [process.execPath, borde], plazoMs: 500 });
         assert.ok(job, 'iniciarJob devolvio null con el ayudante de borde');
-        vigilar(job.pid);
+        vigilar(job);
         assert.deepEqual(await job.cerrar(), [7], 'la lista sucia no se filtro como se esperaba');
       } finally {
         await cerrarJob(job);
@@ -395,9 +401,9 @@ test(
 
       // Doble cerrar concurrente: solo una peticion va al ayudante.
       try {
-        job = await iniciarJob({ ayudante: [process.execPath, borde, registro], plazoMs: 500 });
+        job = await arrancarJob({ ayudante: [process.execPath, borde, registro], plazoMs: 500 });
         assert.ok(job, 'iniciarJob devolvio null (doble cerrar)');
-        vigilar(job.pid);
+        vigilar(job);
         const [primero, segundo] = await Promise.all([job.cerrar(), job.cerrar()]);
         assert.deepEqual(primero, [7], `el primer cerrar devolvio ${JSON.stringify(primero)}`);
         assert.equal(segundo, null, 'el segundo cerrar concurrente no devolvio null');
@@ -415,23 +421,24 @@ test(
 
       // asignar despues de cerrar y con el ayudante muerto: false sin escribir.
       try {
-        job = await iniciarJob({ ayudante: [process.execPath, mudo, registro], plazoMs: 500 });
+        job = await arrancarJob({ ayudante: [process.execPath, mudo, registro], plazoMs: 500 });
         assert.ok(job, 'iniciarJob devolvio null (asignar tras cerrar)');
-        vigilar(job.pid);
+        vigilar(job);
+        assert.equal(await estaVivo(job), true);
         assert.equal(await job.cerrar(), null, 'el primer cerrar no devolvio null');
         const dormilon = durmiente();
-        vigilar(dormilon.pid);
+        vigilar(dormilon);
         try {
           const trasCerrar = await job.asignar(dormilon.pid);
           assert.equal(trasCerrar, false, `asignar tras cerrar devolvio ${trasCerrar}`);
           // El cerrar vencido ya mato al ayudante: confirmar que muere solo.
-          await esperar(async () => !(await estaVivo(job.pid)), { limiteMs: 5000, descripcion: 'que muera el ayudante' });
+          await esperar(async () => !(await estaVivo(job)), { limiteMs: 5000, descripcion: 'que muera el ayudante' });
           const trasMuerte = await job.asignar(dormilon.pid);
           assert.equal(trasMuerte, false, `asignar con ayudante muerto devolvio ${trasMuerte}`);
           const cerrarMuerto = await job.cerrar();
           assert.equal(cerrarMuerto, null, `cerrar con ayudante muerto devolvio ${JSON.stringify(cerrarMuerto)}`);
         } finally {
-          if (await estaVivo(dormilon.pid)) await matarSolo(dormilon.pid);
+          if (await estaVivo(dormilon)) await matarSolo(dormilon);
         }
       } finally {
         await cerrarJob(job);
@@ -498,22 +505,20 @@ setInterval(() => {}, 1000);
       hijo.stderr.on('data', (trozo) => {
         errores += trozo;
       });
-      vigilar(hijo.pid);
+      vigilar(hijo);
       try {
         // El lanzador es un hijo de con-limite.
-        let lanzadorPid = null;
+        let lanzador = null;
         await esperar(async () => {
-          const { listarProcesos } = await import('../lib/procesos.mjs');
-          const lista = await listarProcesos();
-          const encontrado = lista.find(
+          lanzador = await buscarEnArbol(
+            hijo,
             (proceso) =>
               proceso.ppid === hijo.pid && /lanzador\.mjs/.test(proceso.comando || ''),
           );
-          if (encontrado) lanzadorPid = encontrado.pid;
-          return lanzadorPid !== null;
+          return lanzador !== null;
         }, { limiteMs: 20000, descripcion: 'que aparezca el lanzador' });
-        vigilar(lanzadorPid);
-        assert.equal(await matarSolo(lanzadorPid), true, 'no se pudo matar al lanzador');
+        vigilar(lanzador);
+        assert.equal(await matarSolo(lanzador), true, 'no se pudo matar al lanzador');
         await new Promise((resolver, rechazar) => {
           const limite = setTimeout(() => rechazar(new Error('con-limite no salio a tiempo')), 25000);
           hijo.on('close', (valor) => {
@@ -532,11 +537,8 @@ setInterval(() => {}, 1000);
         );
         assert.deepEqual(registros, [], `quedaron registros: ${JSON.stringify(registros)}`);
       } finally {
-        if (await estaVivo(hijo.pid)) await matarSolo(hijo.pid);
-        if (existsSync(archivoPid)) {
-          const pid = Number(readFileSync(archivoPid, 'utf8').trim());
-          if (Number.isInteger(pid) && pid > 0 && (await estaVivo(pid))) await matarSolo(pid);
-        }
+        if (await estaVivo(hijo)) await matarSolo(hijo);
+        await cerrarDeArchivo(archivoPid);
       }
     });
   },
