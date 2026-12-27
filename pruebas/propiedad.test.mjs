@@ -13,10 +13,14 @@ import {
   CON_LIMITE,
   CON_LIMITE_EN_VENTANA,
   RAIZ,
+  arrancarJob,
   borrarEstado,
+  buscarEnArbol,
+  buscarPorComando,
   buscarProceso,
   crearEstado,
   durmiente,
+  durmienteVigilado,
   ejecutarArchivo,
   entorno,
   entornoVentana,
@@ -24,6 +28,7 @@ import {
   esperar,
   esperarCierre,
   estaVivo,
+  leerPid,
   limpiarVigilados,
   matarArbol,
   matarSolo,
@@ -40,6 +45,9 @@ afterEach(limpiarVigilados);
 
 // Deja un proceso desacoplado vivo: directo, o por un intermediario que muere
 // enseguida. Escribe su PID y sale con 3 cuando existe `seguir`.
+//
+// Al ayudante lo mira por su PID suelto: solo mira, y listar para comparar la hora le
+// daria tiempo de morir.
 const COMANDO = `
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -116,23 +124,22 @@ async function arrancar(estado, { modo = 'directo', opciones = [], node = [CON_L
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,
   });
-  vigilar(corrida.pid);
+  vigilar(corrida);
   let errores = '';
-  const yo = { pid: corrida.pid, salida: '', get errores() { return sinChoque(errores); } };
+  const yo = { proceso: corrida, salida: '', get errores() { return sinChoque(errores); } };
   corrida.stdout.on('data', (trozo) => { yo.salida += trozo; });
   corrida.stderr.on('data', (trozo) => { errores += trozo; });
   const cerrado = new Promise((resolver) => corrida.on('close', resolver));
   yo.fin = () => esperarCierre(cerrado, { limiteMs: 90000, descripcion: 'que con-limite termine' });
   yo.seguir = () => fsp.writeFile(path.join(estado, 'seguir'), '');
   const archivoPid = path.join(estado, 'hijo.pid');
-  let pid = 0;
-  await esperar(async () => (pid = Number(await fsp.readFile(archivoPid, 'utf8').catch(() => 0))) > 0, {
+  await esperar(async () => Number(await fsp.readFile(archivoPid, 'utf8').catch(() => 0)) > 0, {
     limiteMs: 60000,
     descripcion: `el hijo del comando: ${yo.errores}`,
   });
-  yo.hijo = await vigilarProceso(pid);
+  yo.hijo = await vigilarProceso(await leerPid(archivoPid));
   assert.ok(yo.hijo, 'el hijo no esta vivo');
-  yo.ajeno = await vigilarProceso(durmiente().pid);
+  yo.ajeno = await durmienteVigilado();
   yo.registrado = () =>
     esperar(
       async () => {
@@ -143,8 +150,6 @@ async function arrancar(estado, { modo = 'directo', opciones = [], node = [CON_L
     );
   return yo;
 }
-
-const vive = ({ pid, inicioMs }) => estaVivo(pid, inicioMs);
 
 const lineasDe = (texto) => texto.trimEnd().split(/\r?\n/);
 const lineaDe = ({ pid, nombre, inicioMs }) =>
@@ -191,8 +196,8 @@ for (const [variante, conJob, extra] of [
         if (codigo === 130) await fsp.writeFile(pedido, '');
         assert.equal(await corrida.fin(), codigo, corrida.errores);
         assert.equal(corrida.errores, '');
-        assert.equal(await vive(corrida.hijo), false);
-        assert.equal(await vive(corrida.ajeno), true);
+        assert.equal(await estaVivo(corrida.hijo), false);
+        assert.equal(await estaVivo(corrida.ajeno), true);
         const cerrados = await leerLog(log, codigo);
         assert.equal(cerrados.length, cuantos + 1, cerrados.join('\n'));
         assert.ok(cerrados.includes(lineaDe(corrida.hijo)), cerrados.join('\n'));
@@ -209,8 +214,8 @@ for (const [variante, conJob, extra] of [
       assert.equal(await corrida.fin(), 3);
       assert.equal(corrida.errores, `${lineaDe(corrida.hijo)}\n`);
       assert.equal(corrida.salida, '');
-      assert.equal(await vive(corrida.hijo), false);
-      assert.equal(await vive(corrida.ajeno), true);
+      assert.equal(await estaVivo(corrida.hijo), false);
+      assert.equal(await estaVivo(corrida.ajeno), true);
     });
   });
 }
@@ -218,9 +223,9 @@ for (const [variante, conJob, extra] of [
 test('con job, si con-limite muere de golpe se cierran los suyos y nada mas', SOLO_WINDOWS, async () => {
   await conEstado(async (estado) => {
     const corrida = await arrancar(estado, { modo: 'intermediario', extra: { PROCESOS_PRUEBA_SIN_OBSERVADOR: '1' } });
-    assert.equal(await matarSolo(corrida.pid), true);
-    await esperar(async () => !(await vive(corrida.hijo)), { limiteMs: 15000, descripcion: 'que muera el hijo' });
-    assert.equal(await vive(corrida.ajeno), true);
+    assert.equal(await matarSolo(corrida.proceso), true);
+    await esperar(async () => !(await estaVivo(corrida.hijo)), { limiteMs: 15000, descripcion: 'que muera el hijo' });
+    assert.equal(await estaVivo(corrida.ajeno), true);
   });
 });
 
@@ -231,13 +236,11 @@ test('el job solo acepta a un hijo de quien lanzo al ayudante, y dice quienes er
     const raro = path.join(estado, 'ñandú 日本.exe');
     await fsp.copyFile(process.execPath, raro);
     const propio = spawn(raro, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true });
-    vigilar(propio.pid);
+    vigilar(propio);
     const intermedio = spawn(process.execPath, [comando, estado, 'directo'], { stdio: 'ignore', windowsHide: true });
-    vigilar(intermedio.pid);
-    const archivoPid = path.join(estado, 'hijo.pid');
-    await esperar(() => existsSync(archivoPid), { descripcion: 'el PID del nieto' });
-    const nieto = await vigilarProceso(Number(await fsp.readFile(archivoPid, 'utf8')));
-    const visto = await vigilarProceso(propio.pid);
+    vigilar(intermedio);
+    const nieto = await vigilarProceso(await leerPid(path.join(estado, 'hijo.pid')));
+    const visto = await vigilarProceso(propio);
     const salio = new Promise((resolver) => propio.on('exit', resolver));
 
     const job = await iniciarJob();
@@ -256,8 +259,8 @@ test('el job solo acepta a un hijo de quien lanzo al ayudante, y dice quienes er
       await job.cerrar();
     }
     await esperarCierre(salio, { limiteMs: 15000, descripcion: 'que muera el asignado' });
-    assert.equal(await vive(nieto), true);
-    await matarArbol(intermedio.pid);
+    assert.equal(await estaVivo(nieto), true);
+    await matarArbol(intermedio);
   });
 });
 
@@ -266,8 +269,7 @@ test('el host de consola del asignado queda en el job, ya exista o todavia no', 
   // Los pares se asignan apenas nacen, y depende del momento: se prueba con varios.
   const probar = async (_, n) => {
     const job = await iniciarJob();
-    const { pid } = durmiente();
-    vigilar(pid);
+    const { pid } = vigilar(durmiente());
     try {
       if (n % 2 === 1) await esperar(() => hostDe(pid), { descripcion: 'el host de consola' });
       assert.equal(await job.asignar(pid), true);
@@ -311,11 +313,10 @@ test('el host de una consola compartida no entra en el job aunque el PID de su p
     });
     await new Promise((resolver) => p0.on('exit', resolver));
     let quien = null;
-    await esperar(async () => (quien = (await procesos()).find((uno) => uno.ppid === p0.pid && uno.nombre === 'node.exe')), {
-      descripcion: 'el que se queda en la consola',
-    });
-    vigilar(quien.pid, quien.inicioMs);
-    const dueno = await vigilarProceso(durmiente().pid);
+    await esperar(async () => (quien = await buscarPorComando(usuario)), { descripcion: 'el que se queda en la consola' });
+    vigilar(quien);
+    assert.deepEqual([quien.ppid, quien.nombre], [p0.pid, 'node.exe']);
+    const dueno = await durmienteVigilado();
     let hosts = [];
     await esperar(
       async () => {
@@ -339,19 +340,22 @@ test('el host de una consola compartida no entra en el job aunque el PID de su p
 });
 
 test('descartar mata al ayudante sin cerrar a nadie, y repetirlo no hace nada', SOLO_WINDOWS, async () => {
-  const job = await iniciarJob();
-  const ajeno = await vigilarProceso(durmiente().pid);
+  const job = await arrancarJob();
+  assert.ok(job, 'no arranco el ayudante');
+  vigilar(job);
+  const ajeno = await durmienteVigilado();
+  assert.equal(await estaVivo(job), true);
   await job.descartar();
-  assert.equal(await estaVivo(job.pid), false);
+  assert.equal(await estaVivo(job), false);
   await job.descartar();
   assert.equal(await job.asignar(ajeno.pid), false);
   assert.equal(await job.cerrar(), null);
-  assert.equal(await vive(ajeno), true);
+  assert.equal(await estaVivo(ajeno), true);
 });
 
 test('de un PID que ya no es del job no se dan ni la hora ni el nombre', SOLO_WINDOWS, async () => {
   await conEstado(async (estado) => {
-    const ajeno = await vigilarProceso(durmiente().pid);
+    const ajeno = await durmienteVigilado();
     const copia = await copiaCon(estado, [['string antes = Miembros(job);', `string antes = "${ajeno.pid},2147483587";`]]);
     const { iniciarJob: iniciarCopia } = await import(pathToFileURL(path.join(copia, 'lib', 'procesos.mjs')).href);
     const job = await iniciarCopia();
@@ -360,7 +364,7 @@ test('de un PID que ya no es del job no se dan ni la hora ni el nombre', SOLO_WI
       { pid: ajeno.pid, inicioMs: 0, nombre: '' },
       { pid: 2147483587, inicioMs: 0, nombre: '' },
     ]);
-    assert.equal(await vive(ajeno), true);
+    assert.equal(await estaVivo(ajeno), true);
   });
 });
 
@@ -405,8 +409,8 @@ for (const [caso, cambio, respuesta] of [
         `[con-limite] no se pudo asignar el comando al job: ${respuesta}`,
         lineaDe(corrida.hijo),
       ]);
-      assert.equal(await vive(corrida.hijo), false);
-      assert.equal(await vive(corrida.ajeno), true);
+      assert.equal(await estaVivo(corrida.hijo), false);
+      assert.equal(await estaVivo(corrida.ajeno), true);
       assert.equal((await registrosDe(estado)).length, 0);
     });
   });
@@ -453,7 +457,7 @@ test('una senal antes de la asignacion descarta el job y cierra al lanzador, que
       ['--import', pathToFileURL(senal).href, ...CON_LIMITE_EN_VENTANA, '--', process.execPath, comando, estado, 'directo'],
       { cwd: RAIZ, env: entorno(estado, entornoVentana(estado)), stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true },
     );
-    vigilar(corrida.pid);
+    vigilar(corrida);
     let errores = '';
     corrida.stderr.on('data', (trozo) => { errores += trozo; });
     const cerrado = new Promise((resolver) => corrida.on('close', resolver));
@@ -466,11 +470,13 @@ test('una senal antes de la asignacion descarta el job y cierra al lanzador, que
       },
       { limiteMs: 60000, descripcion: 'que el registro traiga al lanzador' },
     );
-    vigilar(lanzador.pid, lanzador.inicioMs);
+    const procesoLanzador = await buscarEnArbol(corrida, (uno) => uno.pid === lanzador.pid);
+    assert.ok(procesoLanzador);
+    vigilar(procesoLanzador);
     await fsp.writeFile(pedido, '');
     assert.equal(await esperarCierre(cerrado, { limiteMs: 60000 }), 130, errores);
     assert.equal(sinChoque(errores), `${lineaDe(lanzador)}\n`);
-    assert.equal(await vive(lanzador), false);
+    assert.equal(await estaVivo(procesoLanzador), false);
     assert.equal(existsSync(path.join(estado, 'hijo.pid')), false, 'el comando se lanzo igual');
     assert.equal(existsSync(path.join(estado, 'termino-solo')), true, 'con-limite tuvo que forzar su salida');
   });
@@ -491,7 +497,7 @@ test('una senal mientras la asignacion no responde descarta al lanzador, y el co
       ['--import', pathToFileURL(senal).href, path.join(copia, 'con-limite.mjs'), '--', process.execPath, comando, estado, 'directo'],
       { cwd: RAIZ, env: entorno(estado), stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true },
     );
-    vigilar(corrida.pid);
+    vigilar(corrida);
     let errores = '';
     corrida.stderr.on('data', (trozo) => { errores += trozo; });
     const cerrado = new Promise((resolver) => corrida.on('close', resolver));
@@ -524,8 +530,8 @@ for (const [caso, extra, cuantos, aviso] of [
       assert.equal(await corrida.fin(), 124, corrida.errores);
       assert.match(corrida.errores, /\[con-limite\] el job no respondio al cerrar\n/);
       if (aviso) assert.match(corrida.errores, aviso);
-      await esperar(async () => !(await vive(corrida.hijo)), { limiteMs: 10000, descripcion: 'que muera el hijo' });
-      assert.equal(await vive(corrida.ajeno), true);
+      await esperar(async () => !(await estaVivo(corrida.hijo)), { limiteMs: 10000, descripcion: 'que muera el hijo' });
+      assert.equal(await estaVivo(corrida.ajeno), true);
       const cerrados = await leerLog(log, 124);
       assert.equal(cerrados.length, cuantos, cerrados.join('\n'));
       if (cuantos > 0) assert.ok(cerrados.includes(lineaDe(corrida.hijo)), cerrados.join('\n'));
@@ -636,8 +642,8 @@ test('sin job, si falla la lista final se cierra a los ya reconocidos y quedan e
     await corrida.seguir();
     assert.equal(await corrida.fin(), 3, corrida.errores);
     assert.match(corrida.errores, /no se pudo listar procesos al terminar; el registro queda para huerfanos\.mjs/);
-    assert.equal(await vive(corrida.hijo), false);
-    assert.equal(await vive(corrida.ajeno), true);
+    assert.equal(await estaVivo(corrida.hijo), false);
+    assert.equal(await estaVivo(corrida.ajeno), true);
     assert.deepEqual(await leerLog(log, 3), [lineaDe(corrida.hijo)]);
     const [registro] = await registrosDe(estado);
     assert.ok(registro.datos.descendientes.some((uno) => uno.pid === corrida.hijo.pid && uno.inicioMs === corrida.hijo.inicioMs));
@@ -662,7 +668,7 @@ test('sin job, el comando que ninguna lista trajo no figura en el registro ni co
     const [registro] = await registrosDe(estado);
     assert.deepEqual(registro.datos.descendientes, []);
     // El hijo no se pudo reconocer: queda vivo.
-    assert.equal(await vive(corrida.hijo), true);
+    assert.equal(await estaVivo(corrida.hijo), true);
   });
 });
 
@@ -716,7 +722,7 @@ for (const [cuando, mientras] of [['despues de su fin', 'false'], ['mientras se 
     });
     await corrida.seguir();
     const codigo = await corrida.fin();
-    const ajeno = await vigilarProceso(Number(await fsp.readFile(archivo, 'utf8')));
+    const ajeno = await vigilarProceso(await leerPid(archivo));
     assert.equal(codigo, 3, corrida.errores);
     assert.ok(ajeno, 'se cerro al ajeno');
     // El hijo de verdad si se cierra: la lista cambiada se leyo bien.
@@ -767,7 +773,7 @@ test('sin job, una lista pedida antes de lanzar el comando no cuenta aunque lleg
       extra: { PROCESOS_SIN_JOB: '1' },
     });
     // En esa lista el PID del comando era de otro, que era el padre del ajeno.
-    const comando = await buscarProceso(corrida.hijo.ppid);
+    const comando = await buscarEnArbol(corrida.proceso, (uno) => uno.pid === corrida.hijo.ppid);
     const lista = [comando, { ...corrida.ajeno, ppid: comando.pid }];
     await fsp.writeFile(path.join(estado, 'tarde.tmp'), JSON.stringify(lista));
     await fsp.rename(path.join(estado, 'tarde.tmp'), path.join(estado, 'tarde.json'));
@@ -775,8 +781,8 @@ test('sin job, una lista pedida antes de lanzar el comando no cuenta aunque lleg
     await new Promise((resolver) => setTimeout(resolver, 500));
     await fsp.writeFile(pedido, '');
     assert.equal(await corrida.fin(), 130, corrida.errores);
-    assert.equal(await vive(corrida.ajeno), true, 'se cerro al ajeno');
-    assert.equal(await vive(corrida.hijo), false);
+    assert.equal(await estaVivo(corrida.ajeno), true, 'se cerro al ajeno');
+    assert.equal(await estaVivo(corrida.hijo), false);
     assert.deepEqual(lineasDe(corrida.errores).sort(), [lineaDe(comando), lineaDe(corrida.hijo)].sort());
   });
 });
@@ -789,7 +795,7 @@ test('si no se pudo leer la hora propia, el registro lleva la del arranque', { t
       node: ['--import', pathToFileURL(lento).href, CON_LIMITE],
       extra: { PROCESOS_PRUEBA_LISTADO: 'falla,falla' },
     });
-    const real = await buscarProceso(corrida.pid);
+    const real = await buscarProceso(corrida.proceso);
     const [registro] = await registrosDe(estado);
     const diferencia = Math.abs(registro.datos.inicioMs - real.inicioMs);
     assert.ok(diferencia <= 2000, `${diferencia} ms`);

@@ -10,12 +10,14 @@ import {
   CON_LIMITE,
   RAIZ,
   borrarEstado,
+  cerrarDeArchivo,
   crearEstado,
   durmiente,
   ejecutarArchivo,
   escribirScript,
   esperar,
   estaVivo,
+  leerPid,
   limpiarVigilados,
   matarSolo,
   vigilar,
@@ -60,8 +62,8 @@ test('RV-C1: con PROCESOS_POLL_MS=2000, comando rapido (<300 ms) y el nieto qued
     const archivoPid = path.join(estado, 'nieto.pid');
     const log = path.join(estado, 'log.txt');
     const externo = durmiente();
-    vigilar(externo.pid);
-    const infoExterno = await vigilarProceso(externo.pid);
+    vigilar(externo);
+    const infoExterno = await vigilarProceso(externo);
     assert.ok(infoExterno);
     try {
       const resultado = await ejecutarArchivo(
@@ -71,22 +73,9 @@ test('RV-C1: con PROCESOS_POLL_MS=2000, comando rapido (<300 ms) y el nieto qued
       );
       assert.equal(resultado.codigo, 0, resultado.errores);
 
-      let pidNieto = null;
-      await esperar(
-        async () => {
-          let texto = '';
-          try {
-            texto = (await fsp.readFile(archivoPid, 'utf8')).trim();
-          } catch {
-            return false; // El archivo aun no existe; abajo hay asercion con el log.
-          }
-          pidNieto = Number(texto);
-          return Number.isInteger(pidNieto) && pidNieto > 0;
-        },
-        { descripcion: 'que exista el archivo con el PID del nieto' },
-      );
-      vigilar(pidNieto);
-      await esperar(async () => !(await estaVivo(pidNieto)), {
+      const procesoNieto = await leerPid(archivoPid);
+      vigilar(procesoNieto);
+      await esperar(async () => !(await estaVivo(procesoNieto)), {
         descripcion: 'que el nieto del comando rapido deje de existir',
       });
 
@@ -97,14 +86,10 @@ test('RV-C1: con PROCESOS_POLL_MS=2000, comando rapido (<300 ms) y el nieto qued
       );
       assert.ok(coincidencia, `log inesperado:\n${contenido}`);
       assert.ok(Number(coincidencia[1]) >= 1, `cerrados debe ser >= 1. Log:\n${contenido}`);
-      assert.equal(await estaVivo(externo.pid), true);
+      assert.equal(await estaVivo(externo), true);
     } finally {
-      await matarSolo(externo.pid);
-      if (archivoPid !== null) {
-        const texto = await fsp.readFile(archivoPid, 'utf8').catch(() => null);
-        const pidNieto = texto === null ? null : Number(texto.trim());
-        if (Number.isInteger(pidNieto) && pidNieto > 0) await matarSolo(pidNieto);
-      }
+      await matarSolo(externo);
+      await cerrarDeArchivo(archivoPid);
     }
   });
 });
@@ -123,25 +108,25 @@ test('RV-C2: un proceso lanzado por fuera de con-limite mientras corre sigue viv
       },
     );
     const externo = durmiente();
-    vigilar(externo.pid);
-    const infoExterno = await vigilarProceso(externo.pid);
+    vigilar(externo);
+    const infoExterno = await vigilarProceso(externo);
     assert.ok(infoExterno);
     try {
       let termino = false;
       await esperar(
         async () => {
-          termino = conLimite.exitCode !== null || !conLimite.pid || !(await estaVivo(conLimite.pid));
+          termino = conLimite.exitCode !== null || !conLimite.pid || !(await estaVivo(conLimite));
           return termino;
         },
         { descripcion: 'que con-limite termine', limiteMs: 30000 },
       );
       // Con-limite ya termino: el ajeno debe seguir vivo, ahora y unos segundos despues.
-      assert.equal(await estaVivo(externo.pid), true, 'el proceso ajeno murio al terminar con-limite');
+      assert.equal(await estaVivo(externo), true, 'el proceso ajeno murio al terminar con-limite');
       await new Promise((r) => setTimeout(r, 2000));
-      assert.equal(await estaVivo(externo.pid), true, 'el proceso ajeno murio despues de terminar con-limite');
+      assert.equal(await estaVivo(externo), true, 'el proceso ajeno murio despues de terminar con-limite');
     } finally {
       if (conLimite.exitCode === null) conLimite.kill();
-      await matarSolo(externo.pid);
+      await matarSolo(externo);
     }
   });
 });

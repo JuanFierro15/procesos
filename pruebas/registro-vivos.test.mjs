@@ -7,16 +7,15 @@ import { esWindows } from '../lib/procesos.mjs';
 import {
   HUERFANOS,
   borrarEstado,
-  buscarProceso,
   crearEstado,
-  durmiente,
+  durmienteVigilado,
   ejecutarArchivo,
   entorno,
   escribirRegistroFalso,
   estaVivo,
   limpiarVigilados,
+  procesos,
   registrosDe,
-  vigilarProceso,
 } from './ayudas.mjs';
 
 // Ningun sistema llega a estos PIDs: esos con-limite estan muertos.
@@ -35,10 +34,6 @@ async function conEstado(accion) {
 
 function abandonado(estado, pid, descendientes) {
   return escribirRegistroFalso(estado, { version: 2, pid, inicioMs: 1000, comando: 'x', etiqueta: 'x', descendientes });
-}
-
-async function durmienteVigilado() {
-  return vigilarProceso(durmiente().pid);
 }
 
 const pidsRegistrados = async (estado) =>
@@ -60,13 +55,13 @@ test(
       assert.equal(primero.codigo, 0);
       assert.equal(primero.salida, 'cerrados: 0\n');
       assert.equal(primero.errores, `siguen vivos y su registro queda: ${vivo.pid} ${vivo.nombre}\n`);
-      assert.equal(await estaVivo(vivo.pid, vivo.inicioMs), true);
+      assert.equal(await estaVivo(vivo), true);
       assert.deepEqual(await pidsRegistrados(estado), [MUERTOS[1]]);
 
       const segundo = await cerrar(estado);
       assert.equal(segundo.salida, 'cerrados: 1\n');
       assert.equal(segundo.errores, '');
-      assert.equal(await estaVivo(vivo.pid, vivo.inicioMs), false);
+      assert.equal(await estaVivo(vivo), false);
       assert.deepEqual(await pidsRegistrados(estado), []);
     });
   },
@@ -74,7 +69,8 @@ test(
 
 test('el registro queda aunque el vivo sea un antepasado de huerfanos, que no se cierra', { timeout: 120000 }, async () => {
   await conEstado(async (estado) => {
-    const yo = await buscarProceso(process.pid);
+    // Su PID es suyo mientras corre.
+    const yo = (await procesos()).find((uno) => uno.pid === process.pid);
     await abandonado(estado, MUERTOS[0], [yo]);
     const resultado = await cerrar(estado);
     assert.equal(resultado.salida, 'cerrados: 0\n');
@@ -90,7 +86,7 @@ test('si el PID ya es de otro proceso, el registro se borra y al otro no se le t
     const resultado = await cerrar(estado);
     assert.equal(resultado.salida, 'cerrados: 0\n');
     assert.equal(resultado.errores, '');
-    assert.equal(await estaVivo(ajeno.pid, ajeno.inicioMs), true);
+    assert.equal(await estaVivo(ajeno), true);
     assert.deepEqual(await pidsRegistrados(estado), []);
   });
 });

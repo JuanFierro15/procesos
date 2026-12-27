@@ -1,9 +1,22 @@
-// Pruebas del verificador para el bloque q1-prueba-intermitente (estaVivo).
+// Pruebas del verificador para el bloque q1-prueba-intermitente (estaVivo y pidEnUso).
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { promises as fsp } from 'node:fs';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
-import { cerrarProceso, durmiente, estaVivo, esperarCierre, matarArbol, matarSolo } from '../pruebas/ayudas.mjs';
+import path from 'node:path';
+import {
+  borrarEstado,
+  buscarProceso,
+  crearEstado,
+  durmiente,
+  estaVivo,
+  esperarCierre,
+  leerPid,
+  matarArbol,
+  matarSolo,
+  pidEnUso,
+} from '../pruebas/ayudas.mjs';
 
 const require = createRequire(import.meta.url);
 const childProcess = require('node:child_process');
@@ -32,6 +45,25 @@ async function conEntornoFalso(killFalso, prueba) {
   }
 }
 
+// Corre la prueba con una lista que trae al proceso con su hora de inicio corrida.
+async function conHoraCorrida(proceso, ms, prueba) {
+  const original = childProcess.spawn;
+  const inicioMs = proceso.inicioMs + ms;
+  const salida =
+    process.platform === 'win32'
+      ? JSON.stringify([{ ...proceso, inicioMs }])
+      : `${proceso.pid} ${proceso.ppid} ${new Date(inicioMs).toISOString()} ${proceso.comando}`;
+  childProcess.spawn = (programa, argumentos, opciones) =>
+    original(process.execPath, ['-e', 'process.stdout.write(process.argv[1])', salida], opciones);
+  syncBuiltinESMExports();
+  try {
+    return await prueba();
+  } finally {
+    childProcess.spawn = original;
+    syncBuiltinESMExports();
+  }
+}
+
 function errorConCodigo(code, mensaje) {
   const error = new Error(mensaje || code);
   error.code = code;
@@ -46,9 +78,9 @@ test('V-C1: sin inicioMs, kill(pid, 0) que no lanza da true sin listar procesos'
       return true;
     },
     async (intentosDeLista) => {
-      assert.equal(await estaVivo(987654), true);
-      assert.equal(await estaVivo(987654, null), true);
-      assert.equal(await estaVivo(987654, undefined), true);
+      assert.equal(await pidEnUso(987654), true);
+      assert.equal(await pidEnUso(987654, null), true);
+      assert.equal(await pidEnUso(987654, undefined), true);
       assert.deepEqual(intentosDeLista, []);
     },
   );
@@ -67,9 +99,9 @@ test('V-C1: ESRCH da false y EPERM da true, sin listar procesos', async () => {
       throw errorConCodigo(llamadas.length === 1 ? 'ESRCH' : 'EPERM');
     },
     async (intentosDeLista) => {
-      assert.equal(await estaVivo(555111), false);
-      assert.equal(await estaVivo(555111), true);
-      assert.equal(await estaVivo(555111, null), true);
+      assert.equal(await pidEnUso(555111), false);
+      assert.equal(await pidEnUso(555111), true);
+      assert.equal(await pidEnUso(555111, null), true);
       assert.deepEqual(intentosDeLista, []);
     },
   );
@@ -87,27 +119,27 @@ test('V-C1: otro codigo de error (EINVAL) se relanza tal cual', async () => {
       throw esperado;
     },
     async () => {
-      await assert.rejects(estaVivo(777333), (error) => error === esperado);
-      await assert.rejects(estaVivo(777333, null), (error) => error === esperado);
+      await assert.rejects(pidEnUso(777333), (error) => error === esperado);
+      await assert.rejects(pidEnUso(777333, null), (error) => error === esperado);
     },
   );
 });
 
 test('V-C1: con inicioMs null el listado no se consulta (proceso inexistente)', async () => {
-  // Con un kill falso que da ESRCH y el listado prohibido: si estaVivo
+  // Con un kill falso que da ESRCH y el listado prohibido: si pidEnUso
   // listara procesos, el spawn vigilado lo haria fallar.
   await conEntornoFalso(
     (pid, senal) => {
       throw errorConCodigo('ESRCH');
     },
     async () => {
-      assert.equal(await estaVivo(999999999), false);
+      assert.equal(await pidEnUso(999999999), false);
     },
   );
 });
 
 test('V-C2: process.pid da true; durmiente vivo true, cerrado false dos veces', async () => {
-  assert.equal(await estaVivo(process.pid), true);
+  assert.equal(await pidEnUso(process.pid), true);
   const hijo = durmiente();
   const salida = new Promise((resolver) => {
     hijo.once('exit', (codigo, senal) => resolver({ codigo, senal }));
@@ -117,14 +149,14 @@ test('V-C2: process.pid da true; durmiente vivo true, cerrado false dos veces', 
       limiteMs: 10000,
       descripcion: 'que el durmiente arranque',
     });
-    assert.equal(await estaVivo(hijo.pid), true);
-    await cerrarProceso(hijo.pid);
+    assert.equal(await pidEnUso(hijo.pid), true);
+    await matarArbol(hijo);
     await esperarCierre(salida, { limiteMs: 30000, descripcion: 'que el durmiente termine' });
-    assert.equal(await estaVivo(hijo.pid), false);
-    assert.equal(await estaVivo(hijo.pid), false);
+    assert.equal(await pidEnUso(hijo.pid), false);
+    assert.equal(await pidEnUso(hijo.pid), false);
   } finally {
     if (hijo.exitCode === null && hijo.signalCode === null) {
-      await matarSolo(hijo.pid);
+      await matarSolo(hijo);
       await esperarCierre(salida, { limiteMs: 15000, descripcion: 'limpieza del durmiente' }).catch(
         () => {},
       );
@@ -140,27 +172,28 @@ test('V-C2: el PID de un cmd real lanzado a mano da true', { skip: process.platf
     windowsHide: true,
   });
   try {
-    assert.equal(await estaVivo(ajeno.pid), true);
+    assert.equal(await pidEnUso(ajeno.pid), true);
   } finally {
-    await matarArbol(ajeno.pid);
+    await matarArbol(ajeno);
   }
 });
 
-test('V-C3: con inicioMs numerico lista procesos y compara la hora de inicio', async () => {
+test('V-C3: una identidad lista procesos y compara la hora de inicio', async () => {
   const hijo = durmiente();
   const salida = new Promise((resolver) => {
     hijo.once('exit', (codigo, senal) => resolver({ codigo, senal }));
   });
   try {
-    const { buscarProceso } = await import('../pruebas/ayudas.mjs');
-    const proceso = await buscarProceso(hijo.pid);
+    const proceso = await buscarProceso(hijo);
     assert.ok(proceso, 'el durmiente debe aparecer en la lista');
-    assert.equal(await estaVivo(hijo.pid, proceso.inicioMs), true);
-    assert.equal(await estaVivo(hijo.pid, proceso.inicioMs + 60000), false);
-    assert.equal(await estaVivo(hijo.pid, proceso.inicioMs - 60000), false);
+    const vivoSiCorre = (ms) => conHoraCorrida(proceso, ms, () => estaVivo(proceso));
+    assert.equal(await estaVivo(proceso), true);
+    assert.equal(await vivoSiCorre(0), true);
+    assert.equal(await vivoSiCorre(60000), false);
+    assert.equal(await vivoSiCorre(-60000), false);
   } finally {
     if (hijo.exitCode === null && hijo.signalCode === null) {
-      await matarSolo(hijo.pid);
+      await matarSolo(hijo);
       await esperarCierre(salida, { limiteMs: 15000, descripcion: 'limpieza del durmiente' }).catch(
         () => {},
       );
@@ -168,14 +201,16 @@ test('V-C3: con inicioMs numerico lista procesos y compara la hora de inicio', a
   }
 });
 
-test('V-C3: con inicioMs numerico el listado se consulta (fallo del listado propaga)', async () => {
+test('V-C3: con una identidad el listado se consulta (fallo del listado propaga)', async () => {
+  const estado = await crearEstado();
+  const archivo = path.join(estado, 'pid');
+  await fsp.writeFile(archivo, String(process.pid));
+  const identidad = await leerPid(archivo);
+  await borrarEstado(estado);
   await conEntornoFalso(
     () => true,
     async () => {
-      await assert.rejects(
-        estaVivo(process.pid, Date.now()),
-        /listarProcesos no deberia llamarse/,
-      );
+      await assert.rejects(estaVivo(identidad), /listarProcesos no deberia llamarse/);
     },
   );
 });
@@ -189,12 +224,16 @@ test('V-C4: 0, -1, 1.5 y NaN devuelven false sin senalar ni listar', async () =>
     },
     async (intentosDeLista) => {
       for (const pid of [0, -1, 1.5, NaN]) {
-        assert.equal(await estaVivo(pid), false, `PID ${pid}`);
-        assert.equal(await estaVivo(pid, null), false, `PID ${pid} con null`);
-        assert.equal(await estaVivo(pid, Date.now()), false, `PID ${pid} con inicioMs`);
+        assert.equal(await pidEnUso(pid), false, `PID ${pid}`);
+        assert.equal(await pidEnUso(pid, null), false, `PID ${pid} con null`);
+        await assert.rejects(
+          estaVivo({ pid, inicioMs: Date.now() }),
+          { name: 'TypeError', message: /^se espera un ChildProcess, una identidad/ },
+          `PID ${pid} con inicioMs`,
+        );
       }
-      assert.equal(await estaVivo('12345'), false, 'PID cadena');
-      assert.equal(await estaVivo(Infinity), false, 'PID Infinity');
+      assert.equal(await pidEnUso('12345'), false, 'PID cadena');
+      assert.equal(await pidEnUso(Infinity), false, 'PID Infinity');
       assert.deepEqual(intentosDeLista, []);
     },
   );
@@ -209,8 +248,8 @@ test('V-C4: el PID 0 no recibe senal aunque kill falso la registraria', async ()
       return true;
     },
     async () => {
-      assert.equal(await estaVivo(0), false);
-      assert.equal(await estaVivo(-1), false);
+      assert.equal(await pidEnUso(0), false);
+      assert.equal(await pidEnUso(-1), false);
     },
   );
   assert.deepEqual(recibidas, [], 'ningun kill con pid 0 o negativo');

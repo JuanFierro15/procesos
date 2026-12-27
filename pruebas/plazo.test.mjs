@@ -17,6 +17,7 @@ import {
   entorno,
   esperar,
   estaVivo,
+  leerPid,
   limpiarVigilados,
   registrosDe,
   vigilar,
@@ -121,18 +122,17 @@ for (const [nombre, listado, aviso] of CASOS) {
           { env: entorno(estado, { PROCESOS_PRUEBA_LISTADO: listado, PROCESOS_SIN_JOB: '1' }) },
         );
         const tardo = Date.now() - inicio;
-        const pid = Number(await fsp.readFile(archivoPid, 'utf8'));
-        const proceso = await buscarProceso(pid);
-        if (proceso) vigilar(pid, proceso.inicioMs);
+        const comando = await leerPid(archivoPid);
+        vigilar(comando);
         assert.equal(resultado.codigo, 124, resultado.errores);
         assert.match(resultado.errores, aviso);
         // El tope de 30 s sale sin escribir esta linea.
         assert.match(await fsp.readFile(log, 'utf8'), /\[con-limite\] fin codigo=124 segundos=\d+ cerrados=1\n$/);
         assert.ok(tardo < 40000, `tardo ${tardo} ms`);
-        await esperar(async () => !(await estaVivo(pid)), { limiteMs: 5000, descripcion: 'que muera el comando' });
+        await esperar(async () => !(await estaVivo(comando)), { limiteMs: 5000, descripcion: 'que muera el comando' });
         const registros = await registrosDe(estado);
         assert.equal(registros.length, 1);
-        assert.ok(registros[0].datos.descendientes.some((uno) => uno.pid === pid));
+        assert.ok(registros[0].datos.descendientes.some((uno) => uno.pid === comando.pid));
       } finally {
         await limpiarVigilados();
         await borrarEstado(estado);
@@ -164,15 +164,15 @@ for (const [nombre, preparar, quedaVivo, aviso] of QUEDA) {
         const resultado = await ejecutarArchivo(CON_LIMITE, ['--', process.execPath, '-e', script, archivoPid], {
           env: entorno(estado, { PROCESOS_SIN_JOB: '1', ...(await preparar(estado)) }),
         });
-        const pid = Number(await fsp.readFile(archivoPid, 'utf8'));
-        const proceso = await buscarProceso(pid);
-        if (proceso) vigilar(pid, proceso.inicioMs);
+        const hijo = await leerPid(archivoPid);
+        vigilar(hijo);
+        const proceso = await buscarProceso(hijo);
         assert.equal(resultado.codigo, 0, resultado.errores);
-        assert.match(resultado.errores, aviso(pid));
+        assert.match(resultado.errores, aviso(hijo.pid));
         assert.equal(Boolean(proceso), quedaVivo);
         const registros = await registrosDe(estado);
         assert.equal(registros.length, 1);
-        assert.ok(registros[0].datos.descendientes.some((uno) => uno.pid === pid));
+        assert.ok(registros[0].datos.descendientes.some((uno) => uno.pid === hijo.pid));
       } finally {
         await limpiarVigilados();
         await borrarEstado(estado);

@@ -15,6 +15,7 @@ import {
   ejecutarArchivo,
   entorno,
   estaVivo,
+  leerPid,
   limpiarVigilados,
   registrosDe,
   vigilar,
@@ -46,9 +47,9 @@ test('C1+C3: la lista final fallida deja el registro y huerfanos --cerrar lo pro
     );
 
     // Vigilar primero: si falla una asercion, el finally igual lo cierra.
-    const pidComando = Number((await fsp.readFile(archivoPid, 'utf8')).trim());
-    assert.ok(Number.isInteger(pidComando) && pidComando > 0);
-    vigilar(pidComando);
+    const comando = await leerPid(archivoPid);
+    vigilar(comando);
+    assert.ok(Number.isInteger(comando.pid) && comando.pid > 0);
 
     // C1: codigo 124 y el mensaje exacto en los errores.
     assert.equal(r.codigo, 124, r.errores);
@@ -56,7 +57,7 @@ test('C1+C3: la lista final fallida deja el registro y huerfanos --cerrar lo pro
 
     // C1: el script queda muerto a mas tardar 10 s despues de que termina con-limite.
     const tope = Date.now() + 10000;
-    while (await estaVivo(pidComando)) {
+    while (await estaVivo(comando)) {
       assert.ok(Date.now() <= tope, 'el script siguio vivo 10 s despues de con-limite');
       await dormir(200);
     }
@@ -67,7 +68,7 @@ test('C1+C3: la lista final fallida deja el registro y huerfanos --cerrar lo pro
     assert.ok(
       registros[0].datos &&
         Array.isArray(registros[0].datos.descendientes) &&
-        registros[0].datos.descendientes.some((d) => d.pid === pidComando),
+        registros[0].datos.descendientes.some((d) => d.pid === comando.pid),
       JSON.stringify(registros[0].datos),
     );
 
