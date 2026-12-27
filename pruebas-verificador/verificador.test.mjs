@@ -18,6 +18,7 @@ import {
   escribirScript,
   esperar,
   estaVivo,
+  leerPid,
   limpiarVigilados,
   matarSolo,
   procesos,
@@ -32,10 +33,13 @@ const USO =
 
 const NIETO = 'setInterval(() => {}, 1000);\n';
 
-// Intermediario que lanza un nieto independiente y muere casi enseguida.
+// Intermediario que lanza un nieto independiente y muere casi enseguida. Deja el PID
+// tambien en un archivo: cuando la prueba lo mira, ya no cuelga de nadie vivo.
 const INTERMEDIARIO_RAPIDO = `
 import { spawn } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
 const nieto = spawn(process.execPath, [process.argv[2]], { stdio: 'ignore', detached: true, windowsHide: true });
+writeFileSync(new URL(nieto.pid + '.pid', import.meta.url), String(nieto.pid));
 nieto.unref();
 process.stdout.write(String(nieto.pid) + '\\n');
 setTimeout(() => process.exit(0), 300);
@@ -150,8 +154,9 @@ test('V-C2/C3: intermediario rapido (300 ms), el nieto queda registrado y cerrad
     assert.equal(resultado.codigo, 0, `${resultado.errores}\n${resultado.salida}`);
     const pidNieto = Number(resultado.salida.trim().split(/\r?\n/)[0]);
     assert.ok(Number.isInteger(pidNieto) && pidNieto > 0, `PID del nieto: ${resultado.salida}`);
-    vigilar(pidNieto);
-    await esperar(async () => !(await estaVivo(pidNieto)), {
+    const procesoNieto = await leerPid(path.join(estado, `${pidNieto}.pid`));
+    vigilar(procesoNieto);
+    await esperar(async () => !(await estaVivo(procesoNieto)), {
       descripcion: 'que el nieto del intermediario rapido deje de existir',
     });
     const restos = (await fsp.readdir(estado)).filter((nombre) => nombre.endsWith('.tmp'));
@@ -178,8 +183,8 @@ test('V-C2: durante la corrida el registro tiene etiqueta, comando, carpeta y pi
       },
     );
     try {
-      vigilar(hijo.pid);
-      const procesoConLimite = await vigilarProceso(hijo.pid);
+      vigilar(hijo);
+      const procesoConLimite = await vigilarProceso(hijo);
       assert.ok(procesoConLimite);
       let datos = null;
       await esperar(
@@ -209,7 +214,7 @@ test('V-C2: durante la corrida el registro tiene etiqueta, comando, carpeta y pi
       }, { descripcion: 'que la corrida con limite termine' });
       assert.equal((await registrosDe(estado)).length, 0);
     } finally {
-      await matarSolo(hijo.pid);
+      await matarSolo(hijo);
     }
   });
 });
@@ -325,8 +330,8 @@ test('V-C8: registro abandonado sin vivos se borra con --cerrar y no cierra nada
       descendientes: [],
     });
     const externo = durmiente();
-    vigilar(externo.pid);
-    await esperar(async () => (await estaVivo(externo.pid)), {
+    vigilar(externo);
+    await esperar(async () => (await estaVivo(externo)), {
       descripcion: 'que el proceso externo arranque',
     });
     const resultado = await ejecutarArchivo(HUERFANOS, ['--cerrar'], {
@@ -346,10 +351,10 @@ test('V-C9: --resumen deduplica nombres y da la ruta absoluta de huerfanos.mjs',
   await conEstado(async (estado) => {
     const externoA = durmiente();
     const externoB = durmiente();
-    vigilar(externoA.pid);
-    vigilar(externoB.pid);
-    const infoA = await vigilarProceso(externoA.pid);
-    const infoB = await vigilarProceso(externoB.pid);
+    vigilar(externoA);
+    vigilar(externoB);
+    const infoA = await vigilarProceso(externoA);
+    const infoB = await vigilarProceso(externoB);
     assert.ok(infoA && infoB);
     await escribirRegistroFalso(estado, {
       version: 2,
@@ -395,16 +400,16 @@ test('V-C9: --resumen deduplica nombres y da la ruta absoluta de huerfanos.mjs',
       `^Procesos huerfanos de corridas anteriores: 2 \\(${Array.from(nombresUnicos).map((n) => n.replace(/\./g, '\\.')).join(', ')}\\)\\. Cierralos con: node ".*huerfanos\\.mjs" --cerrar$`,
     );
     assert.match(lineas[0], patron);
-    assert.equal(await estaVivo(externoA.pid), true);
-    assert.equal(await estaVivo(externoB.pid), true);
+    assert.equal(await estaVivo(externoA), true);
+    assert.equal(await estaVivo(externoB), true);
   });
 });
 
 test('V-C11d: un proceso no registrado no lo lista ni lo cierra', { timeout: 60000 }, async () => {
   await conEstado(async (estado) => {
     const externo = durmiente();
-    vigilar(externo.pid);
-    const info = await vigilarProceso(externo.pid);
+    vigilar(externo);
+    const info = await vigilarProceso(externo);
     assert.ok(info);
     const resultado = await ejecutarArchivo(HUERFANOS, [], {
       env: {
@@ -415,6 +420,6 @@ test('V-C11d: un proceso no registrado no lo lista ni lo cierra', { timeout: 600
     });
     assert.equal(resultado.codigo, 0);
     assert.match(resultado.salida, /^0 procesos huerfanos$/m);
-    assert.equal(await estaVivo(externo.pid), true);
+    assert.equal(await estaVivo(externo), true);
   });
 });

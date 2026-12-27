@@ -1,12 +1,26 @@
 // Utilidades compartidas por las pruebas.
+//
+// Las que miran o cierran procesos no aceptan un PID suelto: Windows los reutiliza,
+// y podria ser ya de un programa ajeno. Aceptan el ChildProcess que lanzo la prueba,
+// una identidad creada aqui o el job de arrancarJob.
 
-import { spawn } from 'node:child_process';
+import { ChildProcess, spawn } from 'node:child_process';
 import { promises as fsp } from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { esWindows, listarProcesos, mismoInicio } from '../lib/procesos.mjs';
+import {
+  cerrarPorIdentidad,
+  crearPropios,
+  esWindows,
+  iniciarJob,
+  listarProcesos,
+  MARGEN_RELOJ_MS,
+  mismaIdentidad,
+  propiosDe,
+  TOLERANCIA_INICIO_MS,
+} from '../lib/procesos.mjs';
 
 export const RAIZ = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 export const CON_LIMITE = path.join(RAIZ, 'con-limite.mjs');
@@ -23,10 +37,16 @@ export function entornoVentana(estado) {
   return { PROCESOS_PRUEBA_VENTANA: estado, PROCESOS_PRUEBA_ESPERA_ASIGNAR_MS: '86400000' };
 }
 
-const vigilados = new Map();
+const vigilados = new Set();
+const estados = [];
+const identidades = new WeakSet();
+const jobs = new WeakMap(); // job -> identidad de su ayudante
+const recibidos = new Set(); // cada ChildProcess que recibieron las ayudas
 
 export async function crearEstado() {
-  return fsp.mkdtemp(path.join(os.tmpdir(), 'procesos-prueba-'));
+  const estado = await fsp.mkdtemp(path.join(os.tmpdir(), 'procesos-prueba-'));
+  estados.push(estado);
+  return estado;
 }
 
 export function entorno(estado, extra = {}) {
@@ -70,89 +90,273 @@ export async function listarConReintento(listar = listarProcesos, intentos = 3) 
   throw ultimoError;
 }
 
-// Cierra un proceso con su arbol: taskkill /PID /T /F en Windows, SIGKILL en otros.
-// Con `limiteMs`, un taskkill que no termina a tiempo cuenta como que no cerro.
-export async function cerrarProceso(pid, { limiteMs = Infinity } = {}) {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  if (esWindows()) {
-    if (!(limiteMs > 0)) return false;
-    return new Promise((resolve) => {
-      const hijo = spawn('taskkill.exe', ['/PID', String(pid), '/T', '/F'], {
-        stdio: 'ignore',
-        windowsHide: true,
-      });
-      const limite = Number.isFinite(limiteMs)
-        ? setTimeout(() => {
-            hijo.kill('SIGKILL');
-            resolve(false);
-          }, limiteMs)
-        : null;
-      hijo.on('error', () => {
-        clearTimeout(limite);
-        resolve(false);
-      });
-      hijo.on('close', (codigo) => {
-        clearTimeout(limite);
-        resolve(codigo === 0);
-      });
-    });
+// Una identidad es { pid, inicioMs, ppid, nombre, comando }, tomada de una lista, o
+// { pid, vistoMs }: quien tenia ese PID en ese momento.
+function crearIdentidad(datos) {
+  const identidad = Object.freeze({ ...datos });
+  identidades.add(identidad);
+  return identidad;
+}
+
+// El ChildProcess o la identidad de `quien`. Todo lo demas lanza.
+function comprobar(quien) {
+  if (quien instanceof ChildProcess) recibidos.add(quien);
+  if (quien instanceof ChildProcess || identidades.has(quien)) return quien;
+  if (jobs.has(quien)) return jobs.get(quien);
+  throw new TypeError('se espera un ChildProcess, una identidad de ayudas.mjs o un job de arrancarJob');
+}
+
+function margenMs() {
+  return esWindows() ? MARGEN_RELOJ_MS : TOLERANCIA_INICIO_MS;
+}
+
+// Quien tenia el PID en vistoMs empezo antes de ese momento: dos procesos no tienen
+// el mismo PID a la vez.
+function coincide(proceso, identidad) {
+  if (identidad.vistoMs === undefined) return mismaIdentidad(proceso, identidad);
+  return proceso.pid === identidad.pid && proceso.inicioMs <= identidad.vistoMs + margenMs();
+}
+
+// Mientras Node no avisa su fin tiene abierto el proceso, y nadie mas recibe su PID.
+function sinTerminar(hijo) {
+  return hijo.exitCode === null && hijo.signalCode === null;
+}
+
+// Los que puede haber lanzado la prueba: ni ella, ni sus antepasados, ni quien
+// empezo antes. Los antepasados van aparte porque en Linux el margen los deja pasar.
+// Si uno ya murio, su PID puede ser de un proceso de la prueba: solo es seguro si es de
+// un ChildProcess sin terminar. Los demas no se tocan.
+function dePrueba(lista) {
+  const propios = propiosDe(process.pid, lista);
+  for (const hijo of recibidos) if (sinTerminar(hijo)) propios.delete(hijo.pid);
+  const desdeMs = performance.timeOrigin - margenMs();
+  return lista.filter((proceso) => !propios.has(proceso.pid) && proceso.inicioMs >= desdeMs);
+}
+
+async function listarDePrueba() {
+  return dePrueba(await listarConReintento());
+}
+
+// Se llama despues de listar: si un ChildProcess termino mientras tanto, el de la
+// lista puede ser otro.
+function buscarEnLista(lista, quien) {
+  if (quien instanceof ChildProcess) {
+    return sinTerminar(quien) ? lista.find((proceso) => proceso.pid === quien.pid) : undefined;
   }
+  return lista.find((proceso) => coincide(proceso, quien));
+}
+
+// Los de `quienes` que estan en la lista y, despues, sus descendientes.
+function arbolEnLista(lista, quienes) {
+  const { propios, agregarLista } = crearPropios();
+  for (const quien of quienes) {
+    const proceso = buscarEnLista(lista, quien);
+    if (proceso) propios.set(proceso.pid, proceso);
+  }
+  agregarLista(lista);
+  return [...propios.values()];
+}
+
+export async function buscarProceso(quien) {
+  const este = comprobar(quien);
+  const proceso = buscarEnLista(await listarDePrueba(), este);
+  return proceso ? crearIdentidad(proceso) : null;
+}
+
+// El primero del arbol de `raiz`, sin ella, que cumple la condicion.
+export async function buscarEnArbol(raiz, condicion) {
+  const este = comprobar(raiz);
+  const [, ...descendientes] = arbolEnLista(await listarDePrueba(), [este]);
+  const proceso = descendientes.find((descendiente) => condicion(descendiente));
+  return proceso ? crearIdentidad(proceso) : null;
+}
+
+// El que lleva `texto` en su comando. Se exige una carpeta de crearEstado() porque
+// es unica: con otro texto podria coincidir un programa ajeno.
+export async function buscarPorComando(texto) {
+  if (!estados.some((estado) => texto.includes(path.basename(estado)))) {
+    throw new TypeError('el texto debe incluir una carpeta de crearEstado()');
+  }
+  const encontrados = (await listarDePrueba()).filter((proceso) => proceso.comando.includes(texto));
+  if (encontrados.length > 1) {
+    throw new Error(`varios procesos llevan ese texto: ${encontrados.map(describir).join(', ')}`);
+  }
+  return encontrados.length === 1 ? crearIdentidad(encontrados[0]) : null;
+}
+
+// Espera el PID que escribe el mismo proceso, o su padre apenas lo lanza.
+export async function leerPid(archivo) {
+  let pid = 0;
+  await esperar(
+    async () => {
+      pid = Number(await fsp.readFile(archivo, 'utf8').catch(() => ''));
+      return esPid(pid);
+    },
+    { descripcion: `un PID en ${archivo}` },
+  );
+  // Redondeada: la fecha llega con decimales que no son exactos.
+  return crearIdentidad({ pid, vistoMs: Math.round((await fsp.stat(archivo)).mtimeMs) });
+}
+
+export async function arrancarJob(opciones, iniciar = iniciarJob) {
+  const arranque = iniciar(opciones);
+  // iniciarJob lanza al ayudante antes de su primera espera: aqui ya tiene su PID.
+  const vistoMs = Date.now();
+  const job = await arranque;
+  if (job) jobs.set(job, crearIdentidad({ pid: job.pid, vistoMs }));
+  return job;
+}
+
+function esPid(pid) {
+  return Number.isInteger(pid) && pid > 0 && pid <= 0x7fffffff;
+}
+
+// Si alguien tiene ese PID ahora, sea quien sea. Es la unica que recibe un PID.
+export async function pidEnUso(pid) {
+  if (!esPid(pid)) return false;
   try {
-    process.kill(pid, 'SIGKILL');
+    process.kill(pid, 0);
     return true;
-  } catch {
-    return false;
+  } catch (error) {
+    if (error.code === 'ESRCH') return false;
+    if (error.code === 'EPERM') return true;
+    throw error;
   }
 }
 
-export async function buscarProceso(pid) {
+// Si el listado falla, lanza: no contesta que esta muerto.
+export async function estaVivo(quien) {
+  const este = comprobar(quien);
+  if (este instanceof ChildProcess) return sinTerminar(este) && pidEnUso(este.pid);
+  if (!(await pidEnUso(este.pid))) return false;
   const lista = await listarConReintento();
-  return lista.find((proceso) => proceso.pid === pid) || null;
+  // Pudo morir mientras se listaba.
+  return lista.some((proceso) => coincide(proceso, este)) && pidEnUso(este.pid);
 }
 
-export async function estaVivo(pid, inicioMs = null) {
-  if (!Number.isInteger(pid) || pid <= 0 || pid > 0x7fffffff) return false;
-  if (inicioMs === null) {
+function describir({ pid, nombre }) {
+  return nombre ? `PID ${pid} (${nombre})` : `PID ${pid}`;
+}
+
+// En una sola linea: el motivo puede traer varias.
+function avisar(quien, error) {
+  console.error(`puede haber quedado vivo: ${quien}: ${error.message.replace(/\s+/g, ' ')}`);
+}
+
+async function avisarEnUso(procesos, error) {
+  for (const proceso of procesos) {
+    if (await pidEnUso(proceso.pid)) avisar(describir(proceso), error);
+  }
+}
+
+// Cierra a cada uno, sin sus hijos, si sigue siendo el mismo. Devuelve los que cerro.
+async function cerrar(procesos) {
+  let falla = null;
+  const cerrados = await cerrarPorIdentidad(procesos, {
+    onAviso: (error) => {
+      falla = error;
+    },
+  });
+  if (falla) await avisarEnUso(procesos.filter((proceso) => !cerrados.includes(proceso)), falla);
+  return cerrados;
+}
+
+// Cierra a cada uno con su arbol, con una sola lista. Devuelve los que cerro y los que
+// pueden quedar vivos, para volver a intentarlo. Si falla el listado cierra a los
+// ChildProcess, pero no los cuenta.
+async function cerrarArboles(quienes) {
+  let lista = [];
+  let falla = null;
+  try {
+    lista = await listarDePrueba();
+  } catch (error) {
+    falla = error;
+  }
+  const arbol = arbolEnLista(lista, quienes);
+  const hijos = quienes.filter((quien) => quien instanceof ChildProcess && sinTerminar(quien));
+  const matados = hijos.filter((hijo) => hijo.kill('SIGKILL'));
+  const sinHijos = (procesos) => procesos.filter(({ pid }) => !hijos.some((hijo) => hijo.pid === pid));
+
+  if (falla) {
+    for (const hijo of hijos) {
+      avisar(`los hijos de ${describir({ pid: hijo.pid, nombre: path.basename(hijo.spawnfile) })}`, falla);
+    }
+    // El mismo PID puede venir varias veces: queda uno, con nombre si se sabe.
+    const porPid = new Map();
+    for (const quien of sinHijos(quienes.filter((uno) => !(uno instanceof ChildProcess)))) {
+      if (!porPid.get(quien.pid)?.nombre) porPid.set(quien.pid, quien);
+    }
+    await avisarEnUso(porPid.values(), falla);
+    return { cerrados: [], quedan: quienes };
+  }
+  const porIdentidad = await cerrar(sinHijos(arbol));
+  const quedan = [];
+  for (const proceso of arbol) {
+    if (porIdentidad.includes(proceso) || matados.some((hijo) => hijo.pid === proceso.pid)) continue;
+    // El cierre se corto o el sistema no lo permitio.
+    if (await pidEnUso(proceso.pid)) quedan.push(crearIdentidad(proceso));
+  }
+  const cerrados = quienes.filter(
+    (quien) => matados.includes(quien) || porIdentidad.some((proceso) => coincide(proceso, quien)),
+  );
+  return { cerrados, quedan };
+}
+
+// Cierra solo al proceso, sin su arbol. Devuelve si lo cerro.
+export async function matarSolo(quien) {
+  const este = comprobar(quien);
+  if (este instanceof ChildProcess) return este.kill('SIGKILL');
+  let proceso = este;
+  if (este.vistoMs !== undefined) {
     try {
-      process.kill(pid, 0);
-      return true;
+      proceso = buscarEnLista(await listarDePrueba(), este);
     } catch (error) {
-      if (error.code === 'ESRCH') return false;
-      if (error.code === 'EPERM') return true;
-      throw error;
+      await avisarEnUso([este], error);
+      return false;
     }
   }
-  const proceso = await buscarProceso(pid);
-  if (!proceso) return false;
-  return mismoInicio(proceso.inicioMs, inicioMs);
+  return proceso !== undefined && (await cerrar([proceso])).length === 1;
 }
 
-export function vigilar(pid, inicioMs = null) {
-  vigilados.set(pid, inicioMs);
-  return pid;
+// Cierra al proceso con su arbol. Devuelve si lo cerro a el.
+export async function matarArbol(quien) {
+  const { cerrados } = await cerrarArboles([comprobar(quien)]);
+  return cerrados.length === 1;
 }
 
-export async function vigilarProceso(pid) {
-  const proceso = await buscarProceso(pid);
-  if (proceso) vigilar(pid, proceso.inicioMs);
+export function vigilar(quien) {
+  vigilados.add(comprobar(quien));
+  return quien;
+}
+
+// Para un finally: cierra con su arbol al que escribio su PID en ese archivo. Si no hay
+// un PID no lo espera, y si no se puede leer avisa: lanzar taparia el error de la prueba.
+export async function cerrarDeArchivo(archivo) {
+  let quien;
+  try {
+    if (!esPid(Number(await fsp.readFile(archivo, 'utf8')))) return;
+    quien = await leerPid(archivo);
+  } catch (error) {
+    if (error.code !== 'ENOENT') avisar(`el que escribio su PID en ${path.basename(archivo)}`, error);
+    return;
+  }
+  await matarArbol(vigilar(quien));
+}
+
+export async function vigilarProceso(quien) {
+  const proceso = await buscarProceso(quien);
+  if (proceso) vigilar(proceso);
   return proceso;
 }
 
+// Los que pueden quedar vivos siguen vigilados, para la proxima limpieza. Tambien los
+// que se vigilen mientras tanto: solo se olvidan los de esta.
 export async function limpiarVigilados() {
   if (vigilados.size === 0) return;
-  let lista = [];
-  try {
-    lista = await listarConReintento();
-  } catch {
-    return;
-  }
-  for (const [pid, inicioMs] of vigilados) {
-    const vivo = lista.some(
-      (proceso) => proceso.pid === pid && (inicioMs === null || mismoInicio(proceso.inicioMs, inicioMs)),
-    );
-    if (vivo) await cerrarProceso(pid);
-  }
-  vigilados.clear();
+  const estos = [...vigilados];
+  const { quedan } = await cerrarArboles(estos);
+  for (const quien of estos) vigilados.delete(quien);
+  for (const quien of quedan) vigilados.add(quien);
 }
 
 export function durmiente() {
@@ -163,46 +367,12 @@ export function durmiente() {
   return hijo;
 }
 
-// Mata solo al proceso, sin su arbol (taskkill /F en Windows).
-export function matarSolo(pid) {
-  return new Promise((resolver) => {
-    if (process.platform === 'win32') {
-      const hijo = spawn('taskkill.exe', ['/PID', String(pid), '/F'], {
-        stdio: 'ignore',
-        windowsHide: true,
-      });
-      hijo.on('error', () => resolver(false));
-      hijo.on('close', (codigo) => resolver(codigo === 0));
-      return;
-    }
-    try {
-      process.kill(pid, 'SIGKILL');
-      resolver(true);
-    } catch {
-      resolver(false);
-    }
-  });
-}
-
-// Mata un proceso con su arbol (taskkill /T /F en Windows).
-export function matarArbol(pid) {
-  return new Promise((resolver) => {
-    if (process.platform === 'win32') {
-      const hijo = spawn('taskkill.exe', ['/PID', String(pid), '/T', '/F'], {
-        stdio: 'ignore',
-        windowsHide: true,
-      });
-      hijo.on('error', () => resolver(false));
-      hijo.on('close', (codigo) => resolver(codigo === 0));
-      return;
-    }
-    try {
-      process.kill(pid, 'SIGKILL');
-      resolver(true);
-    } catch {
-      resolver(false);
-    }
-  });
+export async function durmienteVigilado() {
+  const hijo = vigilar(durmiente());
+  const proceso = await vigilarProceso(hijo);
+  if (proceso) return proceso;
+  const { pid, exitCode, signalCode } = hijo;
+  throw new Error(`el durmiente ${pid} no salio en la lista (codigo ${exitCode}, senal ${signalCode})`);
 }
 
 // Espera el codigo de cierre de un proceso y falla si no llega dentro del limite.
@@ -224,17 +394,6 @@ export async function esperarCierre(
   } finally {
     if (limite) clearTimeout(limite);
   }
-}
-
-// Primer proceso cuyo comando coincide con el patron; opcionalmente, hijo de ppid.
-export async function buscarPidConComando(patron, { ppid = null } = {}) {
-  const lista = await listarProcesos();
-  return (
-    lista.find(
-      (proceso) =>
-        (ppid === null || proceso.ppid === ppid) && patron.test(proceso.comando || ''),
-    ) || null
-  );
 }
 
 export function puertoLibre() {
@@ -287,7 +446,7 @@ export function ejecutarArchivo(archivo, argumentos = [], { env, cwd = RAIZ, lim
     const temporizador = setTimeout(async () => {
       if (terminado) return;
       terminado = true;
-      await cerrarProceso(hijo.pid);
+      await matarArbol(hijo);
       resolver({ codigo: -2, salida, errores, pid: hijo.pid });
     }, limiteMs);
     hijo.on('error', (error) => {

@@ -8,8 +8,11 @@ import {
   CON_LIMITE,
   CON_LIMITE_EN_VENTANA,
   RAIZ,
-  buscarPidConComando,
+  arrancarJob,
   borrarEstado,
+  buscarEnArbol,
+  buscarProceso,
+  cerrarDeArchivo,
   crearEstado,
   dormir,
   durmiente,
@@ -21,9 +24,10 @@ import {
   esperarCierre,
   estaVivo,
   limpiarVigilados,
-  listarConReintento,
+  leerPid,
   matarArbol,
   matarSolo,
+  pidEnUso,
   procesos,
   puertoLibre,
   puertoResponde,
@@ -258,24 +262,22 @@ async function crearArbol(estado) {
   return { archivoPid, nieto, medio, comando, comandoDuerme };
 }
 
-async function leerPid(archivo) {
-  await esperar(
-    () => existsSync(archivo) && readFileSync(archivo, 'utf8').trim() !== '',
-    { limiteMs: 60000, descripcion: `que exista ${path.basename(archivo)}` },
-  );
-  return Number(readFileSync(archivo, 'utf8').trim());
-}
-
+// Con el proceso abierto su PID no se reusa: se comprueba la hora de inicio y se
+// suspende o se reanuda con ese mismo identificador.
 const SUSPENDER_PS1 = `
-param([int]$id, [switch]$reanudar)
+param([int]$id, [long]$inicio, [switch]$reanudar)
 Add-Type -Namespace N -Name T -MemberDefinition '[DllImport("ntdll.dll")] public static extern int NtSuspendProcess(IntPtr h); [DllImport("ntdll.dll")] public static extern int NtResumeProcess(IntPtr h);'
 $p = Get-Process -Id $id -ErrorAction SilentlyContinue
 if ($null -eq $p) { 'ya no existe'; exit 0 }
-if ($reanudar) { $r = [N.T]::NtResumeProcess($p.Handle); if ($r -eq 0) { 'reanudado' } else { "error $r" } } else { $r = [N.T]::NtSuspendProcess($p.Handle); if ($r -eq 0) { 'suspendido' } else { "error $r" } }
+$abierto = $p.Handle
+if (([datetimeoffset]$p.StartTime).ToUnixTimeMilliseconds() -ne $inicio) { 'es otro'; exit 0 }
+if ($reanudar) { $r = [N.T]::NtResumeProcess($abierto); if ($r -eq 0) { 'reanudado' } else { "error $r" } } else { $r = [N.T]::NtSuspendProcess($abierto); if ($r -eq 0) { 'suspendido' } else { "error $r" } }
 `;
 
-function suspenderProceso(script, pid, reanudar = false) {
-  const argumentos = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, '-id', String(pid)];
+// `quien`: una identidad tomada de una lista.
+function suspenderProceso(script, { pid, inicioMs }, reanudar = false) {
+  const argumentos = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script];
+  argumentos.push('-id', String(pid), '-inicio', String(inicioMs));
   if (reanudar) argumentos.push('-reanudar');
   const resultado = spawnSync('powershell.exe', argumentos, {
     encoding: 'utf8',
@@ -289,11 +291,14 @@ function suspenderProceso(script, pid, reanudar = false) {
   };
 }
 
-async function esperarHijo(ppid, patron, descripcion) {
+async function esperarHijo(padre, patron, descripcion) {
   let encontrado = null;
   await esperar(
     async () => {
-      encontrado = await buscarPidConComando(patron, { ppid });
+      encontrado = await buscarEnArbol(
+        padre,
+        (proceso) => proceso.ppid === padre.pid && patron.test(proceso.comando || ''),
+      );
       return encontrado !== null;
     },
     { limiteMs: 20000, intervaloMs: 100, descripcion },
@@ -313,30 +318,31 @@ test(
       delete process.env.PROCESOS_SIN_JOB;
       delete process.env.PROCESOS_PRUEBA_FALLA_JOB;
       let avisos = 0;
-      job = await iniciarJob({ onAviso: () => { avisos++; } });
+      job = await arrancarJob({ onAviso: () => { avisos++; } });
       assert.ok(job, 'iniciarJob devolvio null en Windows');
       assert.equal(typeof job.pid, 'number');
       assert.equal(typeof job.asignar, 'function');
       assert.equal(typeof job.cerrar, 'function');
       try {
         dormilon = durmiente();
-        vigilar(dormilon.pid);
+        vigilar(dormilon);
         assert.equal(await job.asignar(dormilon.pid), true);
         assert.equal(await job.asignar(2147483000), false);
+        assert.equal(await estaVivo(job), true);
         const quedaban = await job.cerrar();
         assert.ok(Array.isArray(quedaban), `cerrar devolvio ${JSON.stringify(quedaban)}`);
         assert.ok(quedaban.includes(dormilon.pid), `cerrar devolvio ${JSON.stringify(quedaban)}`);
-        await esperar(async () => !(await estaVivo(dormilon.pid)), {
+        await esperar(async () => !(await estaVivo(dormilon)), {
           limiteMs: 5000,
           descripcion: 'que el proceso asignado muera al cerrar el job',
         });
         assert.equal(await job.cerrar(), null);
-        await esperar(async () => !(await estaVivo(job.pid)), {
+        await esperar(async () => !(await estaVivo(job)), {
           limiteMs: 5000,
           descripcion: 'que el ayudante termine',
         });
       } finally {
-        if (dormilon && (await estaVivo(dormilon.pid))) await matarArbol(dormilon.pid);
+        if (dormilon && (await estaVivo(dormilon))) await matarArbol(dormilon);
       }
 
       // PROCESOS_SIN_JOB: null y ningun guardian nuevo hijo de esta prueba.
@@ -371,7 +377,7 @@ test(
     } finally {
       if (job) {
         await job.cerrar();
-        if (await estaVivo(job.pid)) await matarSolo(job.pid);
+        if (await pidEnUso(job.pid)) await matarSolo(job);
       }
       if (previoSin === undefined) delete process.env.PROCESOS_SIN_JOB;
       else process.env.PROCESOS_SIN_JOB = previoSin;
@@ -402,12 +408,12 @@ test(
         ],
         { env: entorno(estado, { PROCESOS_PRUEBA_SIN_OBSERVADOR: '1' }) },
       );
-      const pidNieto = await leerPid(arbol.archivoPid);
-      vigilar(pidNieto);
+      const procesoNieto = await leerPid(arbol.archivoPid);
+      vigilar(procesoNieto);
       assert.equal(resultado.codigo, 0, resultado.errores);
-      await esperar(async () => !(await estaVivo(pidNieto)), {
+      await esperar(async () => !(await estaVivo(procesoNieto)), {
         limiteMs: 5000,
-        descripcion: `que el nieto ${pidNieto} quede muerto`,
+        descripcion: `que el nieto ${procesoNieto.pid} quede muerto`,
       });
       const contenido = await fsp.readFile(log, 'utf8');
       const lineas = contenido.trimEnd().split(/\r?\n/);
@@ -442,40 +448,39 @@ async function probarConhostSuspendido(estado) {
     [CON_LIMITE, '--log', log, '--', process.execPath, comando, medio, nieto, archivoPid],
     { env: entorno(estado, { PROCESOS_PRUEBA_SIN_OBSERVADOR: '1' }), stdio: 'ignore', windowsHide: true },
   );
-  vigilar(hijo.pid);
+  vigilar(hijo);
   const cerrado = new Promise((resolver) => {
     hijo.on('close', (codigo) => resolver(codigo === null ? -1 : codigo));
     hijo.on('error', () => resolver(-1));
   });
-  let pidNieto = null;
+  let procesoNieto = null;
   let lanzador = null;
   let conhost = null;
   let suspendido = false;
   try {
-    pidNieto = await leerPid(archivoPid);
-    vigilar(pidNieto);
+    procesoNieto = await leerPid(archivoPid);
+    vigilar(procesoNieto);
     let errorListado = null;
     try {
       await esperar(
         async () => {
-          let lista;
           try {
-            lista = await listarConReintento();
+            lanzador = await buscarEnArbol(
+              hijo,
+              (proceso) => proceso.ppid === hijo.pid && (proceso.comando || '').includes('lanzador.mjs'),
+            );
+            conhost = lanzador
+              ? await buscarEnArbol(
+                  lanzador,
+                  (proceso) =>
+                    proceso.ppid === lanzador.pid &&
+                    String(proceso.nombre || '').toLowerCase() === 'conhost.exe',
+                )
+              : null;
           } catch (error) {
             errorListado = error;
             return false;
           }
-          lanzador =
-            lista.find(
-              (proceso) => proceso.ppid === hijo.pid && (proceso.comando || '').includes('lanzador.mjs'),
-            ) || null;
-          conhost = lanzador
-            ? lista.find(
-                (proceso) =>
-                  proceso.ppid === lanzador.pid &&
-                  String(proceso.nombre || '').toLowerCase() === 'conhost.exe',
-              ) || null
-            : null;
           return conhost !== null;
         },
         { limiteMs: 30000, descripcion: 'que exista el conhost.exe hijo del lanzador' },
@@ -489,26 +494,27 @@ async function probarConhostSuspendido(estado) {
         lanzador ? ` ${lanzador.pid}` : ' (no se encontro lanzador.mjs hijo de con-limite)'
       }${errorListado ? `; ultimo error del listado: ${errorListado.message}` : ''}`,
     );
-    vigilar(lanzador.pid, lanzador.inicioMs);
-    vigilar(conhost.pid, conhost.inicioMs);
-    const suspension = suspenderProceso(scriptSuspender, conhost.pid, false);
+    vigilar(lanzador);
+    vigilar(conhost);
+    const suspension = suspenderProceso(scriptSuspender, conhost, false);
     assert.equal(
       suspension.estado,
       'suspendido',
       `no se pudo suspender el conhost ${conhost.pid}: ${JSON.stringify(suspension)}`,
     );
     suspendido = true;
+    assert.equal(await estaVivo(procesoNieto), true);
     await fsp.writeFile(seguir, '');
     const codigo = await esperarCierre(cerrado, {
       limiteMs: 60000,
       descripcion: 'que con-limite termine tras crear seguir',
     });
     assert.equal(codigo, 0);
-    await esperar(async () => !(await estaVivo(pidNieto)), {
+    await esperar(async () => !(await estaVivo(procesoNieto)), {
       limiteMs: 5000,
-      descripcion: `que el nieto ${pidNieto} quede muerto`,
+      descripcion: `que el nieto ${procesoNieto.pid} quede muerto`,
     });
-    await esperar(async () => !(await estaVivo(conhost.pid, conhost.inicioMs)), {
+    await esperar(async () => !(await estaVivo(conhost)), {
       limiteMs: 5000,
       descripcion: `que el conhost ${conhost.pid} quede cerrado`,
     });
@@ -516,17 +522,59 @@ async function probarConhostSuspendido(estado) {
     const lineas = contenido.trimEnd().split(/\r?\n/);
     assert.match(lineas[lineas.length - 1], /^\[con-limite\] fin codigo=0 segundos=\d+ cerrados=1$/);
   } finally {
-    // Un listado que falla aca no corta el resto de la limpieza ni tapa el error
-    // de la prueba: lo que quede lo cierra limpiarVigilados.
-    const vivo = (pid, inicioMs = null) => estaVivo(pid, inicioMs).catch(() => false);
-    if (suspendido && conhost && (await vivo(conhost.pid, conhost.inicioMs))) {
-      suspenderProceso(scriptSuspender, conhost.pid, true);
-    }
-    if (await vivo(hijo.pid)) await matarArbol(hijo.pid);
-    if (lanzador && (await vivo(lanzador.pid, lanzador.inicioMs))) await matarArbol(lanzador.pid);
-    if (pidNieto && (await vivo(pidNieto))) await matarArbol(pidNieto);
+    // Con pidEnUso y no con estaVivo, como en las demas limpiezas: si falla el
+    // listado, estaVivo lanza y taparia el error de la prueba. Quien suspende o
+    // cierra comprueba que sea el mismo.
+    if (suspendido && (await pidEnUso(conhost.pid))) suspenderProceso(scriptSuspender, conhost, true);
+    if (await estaVivo(hijo)) await matarArbol(hijo);
+    if (lanzador && (await pidEnUso(lanzador.pid))) await matarArbol(lanzador);
+    if (procesoNieto && (await pidEnUso(procesoNieto.pid))) await matarArbol(procesoNieto);
   }
 }
+
+test(
+  'suspenderProceso no toca a un proceso con otra hora de inicio, aunque tenga su PID',
+  { skip: !WIN, timeout: 120000 },
+  async () => {
+    await conEstado(async (estado) => {
+      const script = await escribirScript(estado, 'suspender.ps1', SUSPENDER_PS1);
+      // Devuelve lo que recibe: suspendido no contesta.
+      const hijo = spawn(process.execPath, ['-e', 'process.stdin.pipe(process.stdout)'], {
+        stdio: ['pipe', 'pipe', 'ignore'],
+        windowsHide: true,
+      });
+      vigilar(hijo);
+      let recibido = '';
+      hijo.stdout.setEncoding('utf8');
+      hijo.stdout.on('data', (trozo) => {
+        recibido += trozo;
+      });
+      const contesta = (texto) =>
+        esperar(() => recibido === texto, { limiteMs: 10000, descripcion: `que conteste ${texto}` });
+      hijo.stdin.write('a');
+      await contesta('a');
+
+      const quien = await buscarProceso(hijo);
+      const corridos = [-1, 1].map((ms) => ({ pid: quien.pid, inicioMs: quien.inicioMs + ms }));
+      for (const corrido of corridos) {
+        assert.equal(suspenderProceso(script, corrido).estado, 'es otro');
+      }
+      hijo.stdin.write('b');
+      await contesta('ab');
+
+      assert.equal(suspenderProceso(script, quien).estado, 'suspendido');
+      hijo.stdin.write('c');
+      for (const corrido of corridos) {
+        assert.equal(suspenderProceso(script, corrido, true).estado, 'es otro');
+      }
+      await dormir(500);
+      assert.equal(recibido, 'ab');
+
+      assert.equal(suspenderProceso(script, quien, true).estado, 'reanudado');
+      await contesta('abc');
+    });
+  },
+);
 
 test(
   'C2b: el conhost del lanzador se cierra en el arbol y no se cuenta aunque siga vivo',
@@ -559,13 +607,7 @@ test(
           descripcion: `que el puerto ${puerto} deje de responder`,
         });
       } finally {
-        if (existsSync(archivoPid)) {
-          const pid = Number(readFileSync(archivoPid, 'utf8').trim());
-          if (Number.isInteger(pid) && pid > 0) {
-            vigilar(pid);
-            if (await estaVivo(pid)) await matarArbol(pid);
-          }
-        }
+        await cerrarDeArchivo(archivoPid);
       }
     });
   },
@@ -594,12 +636,12 @@ test(
         ],
         { env: entorno(estado, { PROCESOS_PRUEBA_SIN_OBSERVADOR: '1' }) },
       );
-      const pidNieto = await leerPid(arbol.archivoPid);
-      vigilar(pidNieto);
+      const procesoNieto = await leerPid(arbol.archivoPid);
+      vigilar(procesoNieto);
       assert.equal(resultado.codigo, 124, resultado.errores);
-      await esperar(async () => !(await estaVivo(pidNieto)), {
+      await esperar(async () => !(await estaVivo(procesoNieto)), {
         limiteMs: 5000,
-        descripcion: `que el nieto ${pidNieto} quede muerto`,
+        descripcion: `que el nieto ${procesoNieto.pid} quede muerto`,
       });
       const contenido = await fsp.readFile(log, 'utf8');
       assert.ok(contenido.includes('[con-limite] tiempo agotado tras 0.05 min'));
@@ -612,30 +654,33 @@ test(
   { skip: !WIN, timeout: 240000 },
   async () => {
     await conEstado(async (estado) => {
-      // Caso A: taskkill /F solo a con-limite.
+      // Caso A: se cierra solo a con-limite, sin su arbol.
       const arbol = await crearArbol(estado);
       const primera = lanzar(
         CON_LIMITE,
         ['--', process.execPath, arbol.comandoDuerme, arbol.medio, arbol.nieto, arbol.archivoPid],
         entorno(estado, { PROCESOS_PRUEBA_SIN_OBSERVADOR: '1' }),
       );
-      vigilar(primera.hijo.pid);
-      let pidNieto = null;
+      vigilar(primera.hijo);
+      let procesoNieto = null;
       try {
-        pidNieto = await leerPid(arbol.archivoPid);
-        vigilar(pidNieto);
-        assert.equal(await matarSolo(primera.hijo.pid), true);
-        await esperar(async () => !(await estaVivo(pidNieto)), {
+        procesoNieto = await leerPid(arbol.archivoPid);
+        vigilar(procesoNieto);
+        assert.equal(await estaVivo(procesoNieto), true);
+        assert.equal(await matarSolo(primera.hijo), true);
+        await esperar(async () => !(await estaVivo(procesoNieto)), {
           limiteMs: 10000,
-          descripcion: `que el nieto ${pidNieto} muera tras matar a con-limite`,
+          descripcion: `que el nieto ${procesoNieto.pid} muera tras matar a con-limite`,
         });
       } finally {
-        if (await estaVivo(primera.hijo.pid)) await matarArbol(primera.hijo.pid);
-        if (pidNieto && (await estaVivo(pidNieto))) await matarArbol(pidNieto);
+        if (await estaVivo(primera.hijo)) await matarArbol(primera.hijo);
+        if (procesoNieto && (await pidEnUso(procesoNieto.pid))) await matarArbol(procesoNieto);
       }
 
-      // Caso B: taskkill /T /F al node intermedio que lanzo con-limite.
+      // Caso B: se cierra con su arbol al node intermedio que lanzo con-limite.
       const arbolB = await crearArbol(estado);
+      // Es el mismo archivo del caso A: sin borrarlo se leeria el PID de su nieto.
+      await fsp.rm(arbolB.archivoPid);
       const intermedio = await escribirScript(estado, 'intermedio.mjs', INTERMEDIO);
       const segunda = lanzar(
         intermedio,
@@ -650,19 +695,20 @@ test(
         ],
         entorno(estado, { PROCESOS_PRUEBA_SIN_OBSERVADOR: '1' }),
       );
-      vigilar(segunda.hijo.pid);
-      let pidNietoB = null;
+      vigilar(segunda.hijo);
+      let procesoNietoB = null;
       try {
-        pidNietoB = await leerPid(arbolB.archivoPid);
-        vigilar(pidNietoB);
-        await matarArbol(segunda.hijo.pid);
-        await esperar(async () => !(await estaVivo(pidNietoB)), {
+        procesoNietoB = await leerPid(arbolB.archivoPid);
+        vigilar(procesoNietoB);
+        assert.equal(await estaVivo(procesoNietoB), true);
+        await matarArbol(segunda.hijo);
+        await esperar(async () => !(await estaVivo(procesoNietoB)), {
           limiteMs: 10000,
-          descripcion: `que el nieto ${pidNietoB} muera tras matar al padre`,
+          descripcion: `que el nieto ${procesoNietoB.pid} muera tras matar al padre`,
         });
       } finally {
-        if (await estaVivo(segunda.hijo.pid)) await matarArbol(segunda.hijo.pid);
-        if (pidNietoB && (await estaVivo(pidNietoB))) await matarArbol(pidNietoB);
+        if (await estaVivo(segunda.hijo)) await matarArbol(segunda.hijo);
+        if (procesoNietoB && (await pidEnUso(procesoNietoB.pid))) await matarArbol(procesoNietoB);
       }
     });
   },
@@ -680,13 +726,14 @@ test(
         ['--', process.execPath, comando, archivoPid],
         entorno(estado, { PROCESOS_PRUEBA_SIN_OBSERVADOR: '1' }),
       );
-      vigilar(hijo.pid);
-      let pidComando = null;
+      vigilar(hijo);
+      let procesoComando = null;
       try {
-        pidComando = await leerPid(archivoPid);
-        vigilar(pidComando);
-        const ayudante = await esperarHijo(hijo.pid, /guardian\.ps1/, 'que aparezca el ayudante');
-        assert.equal(await matarSolo(ayudante.pid), true);
+        procesoComando = await leerPid(archivoPid);
+        vigilar(procesoComando);
+        assert.equal(await estaVivo(procesoComando), true);
+        const ayudante = await esperarHijo(hijo, /guardian\.ps1/, 'que aparezca el ayudante');
+        assert.equal(await matarSolo(ayudante), true);
         const codigo = await esperarCierre(cerrado, {
           limiteMs: 30000,
           descripcion: 'que con-limite termine',
@@ -698,13 +745,13 @@ test(
           ),
           salida.errores,
         );
-        await esperar(async () => !(await estaVivo(pidComando)), {
+        await esperar(async () => !(await estaVivo(procesoComando)), {
           limiteMs: 5000,
-          descripcion: `que el comando ${pidComando} quede muerto`,
+          descripcion: `que el comando ${procesoComando.pid} quede muerto`,
         });
       } finally {
-        if (await estaVivo(hijo.pid)) await matarArbol(hijo.pid);
-        if (pidComando && (await estaVivo(pidComando))) await matarArbol(pidComando);
+        if (await estaVivo(hijo)) await matarArbol(hijo);
+        if (procesoComando && (await pidEnUso(procesoComando.pid))) await matarArbol(procesoComando);
       }
     });
   },
@@ -728,11 +775,11 @@ test(
         ['--', process.execPath, sale7, path.join(estado, 'sale7.pid')],
         env,
       );
-      vigilar(primera.hijo.pid);
+      vigilar(primera.hijo);
       try {
-        await esperarHijo(primera.hijo.pid, /lanzador\.mjs/, 'que aparezca el lanzador');
-        const ayudante = await esperarHijo(primera.hijo.pid, /guardian\.ps1/, 'que aparezca el ayudante');
-        assert.equal(await matarSolo(ayudante.pid), true);
+        await esperarHijo(primera.hijo, /lanzador\.mjs/, 'que aparezca el lanzador');
+        const ayudante = await esperarHijo(primera.hijo, /guardian\.ps1/, 'que aparezca el ayudante');
+        assert.equal(await matarSolo(ayudante), true);
         await fsp.writeFile(soltar, '');
         const codigo = await esperarCierre(primera.cerrado, {
           limiteMs: 30000,
@@ -746,7 +793,7 @@ test(
           primera.salida.errores,
         );
       } finally {
-        if (await estaVivo(primera.hijo.pid)) await matarArbol(primera.hijo.pid);
+        if (await estaVivo(primera.hijo)) await matarArbol(primera.hijo);
       }
 
       // Caso B: matan al lanzador en la ventana. El comando nunca se lanza.
@@ -757,10 +804,10 @@ test(
         ['--', process.execPath, sale7, archivoPid],
         env,
       );
-      vigilar(segunda.hijo.pid);
+      vigilar(segunda.hijo);
       try {
-        const lanzador = await esperarHijo(segunda.hijo.pid, /lanzador\.mjs/, 'que aparezca el lanzador');
-        assert.equal(await matarSolo(lanzador.pid), true);
+        const lanzador = await esperarHijo(segunda.hijo, /lanzador\.mjs/, 'que aparezca el lanzador');
+        assert.equal(await matarSolo(lanzador), true);
         const codigo = await esperarCierre(segunda.cerrado, {
           limiteMs: 30000,
           descripcion: 'que con-limite termine tras matar al lanzador',
@@ -768,11 +815,8 @@ test(
         assert.notEqual(codigo, 0, segunda.salida.errores);
         assert.equal(existsSync(archivoPid), false, 'el comando se lanzo igual');
       } finally {
-        if (await estaVivo(segunda.hijo.pid)) await matarArbol(segunda.hijo.pid);
-        if (existsSync(archivoPid)) {
-          const pid = Number(readFileSync(archivoPid, 'utf8').trim());
-          if (Number.isInteger(pid) && pid > 0 && (await estaVivo(pid))) await matarArbol(pid);
-        }
+        if (await estaVivo(segunda.hijo)) await matarArbol(segunda.hijo);
+        await cerrarDeArchivo(archivoPid);
       }
     });
   },
@@ -1001,10 +1045,10 @@ test(
       let dormilon = null;
       try {
         dormilon = durmiente();
-        vigilar(dormilon.pid);
-        job = await iniciarJob({ ayudante: [process.execPath, falso, marca], plazoMs: 500 });
+        vigilar(dormilon);
+        job = await arrancarJob({ ayudante: [process.execPath, falso, marca], plazoMs: 500 });
         assert.ok(job, 'iniciarJob devolvio null con el ayudante falso');
-        vigilar(job.pid);
+        vigilar(job);
         const inicio = Date.now();
         const asignado = await job.asignar(dormilon.pid);
         const ms = Date.now() - inicio;
@@ -1018,9 +1062,9 @@ test(
       } finally {
         if (job) {
           await job.cerrar();
-          if (await estaVivo(job.pid)) await matarSolo(job.pid);
+          if (await pidEnUso(job.pid)) await matarSolo(job);
         }
-        if (dormilon && (await estaVivo(dormilon.pid))) await matarArbol(dormilon.pid);
+        if (dormilon && (await estaVivo(dormilon))) await matarArbol(dormilon);
       }
     });
   },
@@ -1037,11 +1081,11 @@ test(
       let dormilon = null;
       try {
         dormilon = durmiente();
-        vigilar(dormilon.pid);
+        vigilar(dormilon);
         // Por encima del tope de abajo: esperar el plazo entero tambien falla.
-        job = await iniciarJob({ ayudante: [process.execPath, falso, registro], plazoMs: 2500 });
+        job = await arrancarJob({ ayudante: [process.execPath, falso, registro], plazoMs: 2500 });
         assert.ok(job, 'iniciarJob devolvio null con el ayudante falso');
-        vigilar(job.pid);
+        vigilar(job);
         const inicio = Date.now();
         const [asignado, cerrados] = await Promise.all([job.asignar(dormilon.pid), job.cerrar()]);
         const ms = Date.now() - inicio;
@@ -1054,9 +1098,9 @@ test(
       } finally {
         if (job) {
           await job.cerrar();
-          if (await estaVivo(job.pid)) await matarSolo(job.pid);
+          if (await pidEnUso(job.pid)) await matarSolo(job);
         }
-        if (dormilon && (await estaVivo(dormilon.pid))) await matarArbol(dormilon.pid);
+        if (dormilon && (await estaVivo(dormilon))) await matarArbol(dormilon);
       }
     });
   },
@@ -1071,14 +1115,14 @@ test(
       for (let vuelta = 1; vuelta <= 20; vuelta++) {
         let job = null;
         try {
-          job = await iniciarJob({ ayudante: [process.execPath, falso], plazoMs: 500 });
+          job = await arrancarJob({ ayudante: [process.execPath, falso], plazoMs: 500 });
           assert.ok(job, `vuelta ${vuelta}: iniciarJob devolvio null`);
-          vigilar(job.pid);
+          vigilar(job);
           assert.deepEqual(await job.cerrar(), [44, 55], `vuelta ${vuelta}`);
         } finally {
           if (job) {
             await job.cerrar();
-            if (await estaVivo(job.pid)) await matarSolo(job.pid);
+            if (await pidEnUso(job.pid)) await matarSolo(job);
           }
         }
       }
@@ -1095,15 +1139,16 @@ test(
       const falso = await escribirScript(estado, 'ayudante-mudo.cjs', AYUDANTE_MUDO);
       let job = null;
       try {
-        job = await iniciarJob({ ayudante: [process.execPath, falso, registro], plazoMs: 500 });
+        job = await arrancarJob({ ayudante: [process.execPath, falso, registro], plazoMs: 500 });
         assert.ok(job, 'iniciarJob devolvio null con el ayudante falso');
-        vigilar(job.pid);
+        vigilar(job);
+        assert.equal(await estaVivo(job), true);
         const inicio = Date.now();
         const primero = await job.cerrar();
         const ms = Date.now() - inicio;
         assert.equal(primero, null);
         assert.ok(ms < 1500, `cerrar tardo ${ms} ms`);
-        await esperar(async () => !(await estaVivo(job.pid)), {
+        await esperar(async () => !(await estaVivo(job)), {
           limiteMs: 2000,
           descripcion: 'que el ayudante falso muera tras vencer cerrar',
         });
@@ -1121,7 +1166,7 @@ test(
       } finally {
         if (job) {
           await job.cerrar();
-          if (await estaVivo(job.pid)) await matarSolo(job.pid);
+          if (await pidEnUso(job.pid)) await matarSolo(job);
         }
       }
     });
@@ -1137,9 +1182,9 @@ test(
       let dormilon = null;
       let guardian = null;
       try {
-        job = await iniciarJob();
+        job = await arrancarJob();
         assert.ok(job, 'iniciarJob devolvio null en Windows');
-        vigilar(job.pid);
+        vigilar(job);
         for (const valor of [0, -3, 1.5, 'x']) {
           assert.equal(
             await job.asignar(valor),
@@ -1147,9 +1192,9 @@ test(
             `asignar(${JSON.stringify(valor)}) no devolvio false`,
           );
         }
-        assert.equal(await estaVivo(job.pid), true, 'el ayudante murio con los valores invalidos');
+        assert.equal(await estaVivo(job), true, 'el ayudante murio con los valores invalidos');
         dormilon = durmiente();
-        vigilar(dormilon.pid);
+        vigilar(dormilon);
         assert.equal(await job.asignar(dormilon.pid), true);
 
         const ruta = path.join(RAIZ, 'lib', 'guardian.ps1');
@@ -1158,21 +1203,21 @@ test(
           ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', ruta],
           { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true },
         );
-        vigilar(guardian.pid);
+        vigilar(guardian);
         const siguiente = leerLineasDe(guardian);
         assert.equal(await siguienteLinea(siguiente, { limiteMs: 30000 }), 'listo');
         guardian.stdin.write('asignar abc\n');
         assert.equal(await siguienteLinea(siguiente), 'error 87');
-        assert.equal(await estaVivo(guardian.pid), true, 'el ayudante murio con el pid invalido');
+        assert.equal(await estaVivo(guardian), true, 'el ayudante murio con el pid invalido');
         guardian.stdin.write('cerrar\n');
         assert.match(await siguienteLinea(siguiente), /^cerrados/);
       } finally {
-        if (dormilon && (await estaVivo(dormilon.pid))) await matarArbol(dormilon.pid);
+        if (dormilon && (await estaVivo(dormilon))) await matarArbol(dormilon);
         if (job) {
           await job.cerrar();
-          if (await estaVivo(job.pid)) await matarSolo(job.pid);
+          if (await pidEnUso(job.pid)) await matarSolo(job);
         }
-        if (guardian && (await estaVivo(guardian.pid))) await matarSolo(guardian.pid);
+        if (guardian && (await estaVivo(guardian))) await matarSolo(guardian);
       }
     });
   },
@@ -1190,12 +1235,12 @@ test(
         ['--minutos', '5', '--', process.execPath, comando, archivoPid],
         entorno(estado, { PROCESOS_PRUEBA_SIN_OBSERVADOR: '1', ...entornoVentana(estado) }),
       );
-      vigilar(hijo.pid);
+      vigilar(hijo);
       let lanzador = null;
       try {
-        lanzador = await esperarHijo(hijo.pid, /lanzador\.mjs/, 'que aparezca el lanzador');
-        vigilar(lanzador.pid);
-        assert.equal(await matarSolo(lanzador.pid), true);
+        lanzador = await esperarHijo(hijo, /lanzador\.mjs/, 'que aparezca el lanzador');
+        vigilar(lanzador);
+        assert.equal(await matarSolo(lanzador), true);
         await esperarCierre(cerrado, {
           limiteMs: 20000,
           descripcion: 'que con-limite termine tras matar al lanzador',
@@ -1211,11 +1256,8 @@ test(
         );
         assert.deepEqual(registros, []);
       } finally {
-        if (await estaVivo(hijo.pid)) await matarArbol(hijo.pid);
-        if (existsSync(archivoPid)) {
-          const pid = Number(readFileSync(archivoPid, 'utf8').trim());
-          if (Number.isInteger(pid) && pid > 0 && (await estaVivo(pid))) await matarArbol(pid);
-        }
+        if (await estaVivo(hijo)) await matarArbol(hijo);
+        await cerrarDeArchivo(archivoPid);
       }
     });
   },
