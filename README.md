@@ -222,7 +222,8 @@ Mira el listado y cierra a mano los que reconozcas como tuyos.
 - `PROCESOS_PRUEBA_LISTADO`: solo para pruebas. Lista separada por comas con lo
   que pasa en cada consulta de procesos, en orden: `vacia` (devuelve `[]`),
   `falla` (termina con código 1), `cuelga` (no responde) o `bien` (la real). Acabada la lista, todas son
-  reales. Un valor desconocido es un error. No afecta al observador de Windows.
+  reales. Un valor desconocido es un error. No afecta al observador. En Linux y
+  macOS, cerrar a otros además del comando pide una lista más.
 - `PROCESOS_PRUEBA_FALLA_CIERRE`: solo para pruebas. Si vale `1`, el cierre por PID
   y hora de inicio no cierra ninguno, como si no se dejaran. No afecta al job ni al
   cierre del comando.

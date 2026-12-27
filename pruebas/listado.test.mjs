@@ -3,14 +3,17 @@
 
 import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import childProcess, { spawn } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import { promises as fsp } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import {
   SCRIPT_WINDOWS,
   consultarProcesos,
   ejecutar,
   esWindows,
+  iniciarObservador,
   listarProcesos,
   normalizarLista,
 } from '../lib/procesos.mjs';
@@ -332,7 +335,7 @@ function conLimiteCon(estado, listado, argumentos) {
   });
 }
 
-test('C9: si el listado falla una vez, con-limite termina con su codigo, sin aviso ni registro', SOLO_WINDOWS, async () => {
+test('C9: si el listado falla una vez, con-limite termina con su codigo, sin aviso ni registro', { timeout: 120000 }, async () => {
   // Al arrancar y al terminar.
   for (const listado of ['falla,bien', 'bien,vacia']) {
     await conEstado(async (estado) => {
@@ -379,7 +382,7 @@ test('C11: sin huerfanos, --cerrar borra los abandonados con un solo listado', {
   });
 });
 
-test('C12: con el listado final fallando dos veces, con-limite cierra el comando, conserva el registro y sale con su codigo', SOLO_WINDOWS, async () => {
+test('C12: con el listado final fallando dos veces, con-limite cierra el comando, conserva el registro y sale con su codigo', { timeout: 120000 }, async () => {
   await conEstado(async (estado) => {
     const archivoPid = path.join(estado, 'comando.pid');
     const script = "require('fs').writeFileSync(process.argv[1], String(process.pid)); setInterval(()=>{},1000)";
@@ -422,6 +425,38 @@ test('PROCESOS_PRUEBA_LISTADO: solo espacios es como no ponerla', { timeout: 600
     assert.equal(resultado.errores, '');
     assert.equal((await registrosDe(estado)).length, 0);
   });
+});
+
+// En Windows el observador usa listarProcesos solo si se cae su PowerShell.
+test('PROCESOS_PRUEBA_LISTADO: el observador que usa listarProcesos no gasta los pasos', { timeout: 60000 }, async () => {
+  const original = childProcess.spawn;
+  childProcess.spawn = (programa, argumentos, ...resto) => {
+    if (!argumentos.some((uno) => uno.includes('ReadLine'))) return original(programa, argumentos, ...resto);
+    const caido = Object.assign(new EventEmitter(), { kill() {} });
+    caido.stdin = Object.assign(new EventEmitter(), { write() {} });
+    for (const salida of ['stdout', 'stderr']) caido[salida] = Object.assign(new EventEmitter(), { setEncoding() {} });
+    setImmediate(() => caido.emit('close'));
+    return caido;
+  };
+  syncBuiltinESMExports();
+  process.env.PROCESOS_PRUEBA_LISTADO = 'falla';
+  let observador = null;
+  try {
+    // Se consulta con el observador activo: que su lista llegue no dice nada, porque
+    // el reintento taparia la falla.
+    const consulta = await new Promise((resolver, rechazar) => {
+      observador = iniciarObservador({
+        onLista: () => resolver(consultarProcesos(30000).catch((error) => error)),
+        onAviso: rechazar,
+      });
+    });
+    assert.match(String(consulta), /falla simulada/);
+  } finally {
+    observador?.detener();
+    delete process.env.PROCESOS_PRUEBA_LISTADO;
+    childProcess.spawn = original;
+    syncBuiltinESMExports();
+  }
 });
 
 test('C14: el README describe la lista vacia, el reintento y la variable de prueba', async () => {

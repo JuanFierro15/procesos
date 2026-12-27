@@ -108,7 +108,7 @@ const CASOS = [
 for (const [nombre, listado, aviso] of CASOS) {
   test(
     `si ${nombre}, el comando se cierra, el registro queda y se termina a tiempo`,
-    { skip: !esWindows() && 'solo Windows', timeout: 120000 },
+    { timeout: 120000 },
     async () => {
       const estado = await crearEstado();
       try {
@@ -141,7 +141,8 @@ for (const [nombre, listado, aviso] of CASOS) {
   );
 }
 
-// El comando termina bien y deja un hijo, que se cierra aparte.
+// El comando termina bien y deja un hijo, que se cierra aparte. Solo en Windows: sin
+// job, en los demas nadie alcanza a ver al hijo de un comando que muere enseguida.
 const QUEDA = [
   ['no se pudo comprobar su cierre', async () => ({ PROCESOS_PRUEBA_LISTADO: 'bien,bien,falla,falla' }), false,
     () => /no se pudo comprobar el cierre: .*falla simulada.*; el registro queda/s],
