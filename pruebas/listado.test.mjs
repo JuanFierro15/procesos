@@ -442,15 +442,12 @@ test('PROCESOS_PRUEBA_LISTADO: el observador que usa listarProcesos no gasta los
   process.env.PROCESOS_PRUEBA_LISTADO = 'falla';
   let observador = null;
   try {
-    // Se consulta con el observador activo: que su lista llegue no dice nada, porque
-    // el reintento taparia la falla.
-    const consulta = await new Promise((resolver, rechazar) => {
-      observador = iniciarObservador({
-        onLista: () => resolver(consultarProcesos(30000).catch((error) => error)),
-        onAviso: rechazar,
-      });
+    await new Promise((resolver, rechazar) => {
+      observador = iniciarObservador({ onLista: resolver, onAviso: rechazar });
     });
-    assert.match(String(consulta), /falla simulada/);
+    // Que su lista llegue no dice nada, porque el reintento taparia la falla: la
+    // siguiente consulta tiene que encontrar el paso sin gastar.
+    await assert.rejects(consultarProcesos(30000), { name: 'Error', message: /falla simulada/ });
   } finally {
     observador?.detener();
     delete process.env.PROCESOS_PRUEBA_LISTADO;
