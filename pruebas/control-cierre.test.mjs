@@ -307,6 +307,9 @@ test('un archivo que no esta en UTF-8 es un error: no se podria revisar', async 
   for (const [inicio, girar] of [['\ufeff', false], ['', false], ['\ufeff', true]]) {
     const contenido = Buffer.from(entera(`${inicio}taskki~ll /PID 5`), 'utf16le');
     if (girar) contenido.swap16();
-    await assert.rejects(revisarCon({ 'pruebas/una.test.mjs': contenido }), /pruebas\/una\.test\.mjs no esta en UTF-8/);
+    await assert.rejects(revisarCon({ 'pruebas/una.test.mjs': contenido }), {
+      name: 'Error',
+      message: /pruebas\/una\.test\.mjs no esta en UTF-8/,
+    });
   }
 });

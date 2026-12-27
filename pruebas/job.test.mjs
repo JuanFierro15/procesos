@@ -555,6 +555,7 @@ test(
       await contesta('a');
 
       const quien = await buscarProceso(hijo);
+      assert.ok(quien, 'el hijo no esta vivo');
       const corridos = [-1, 1].map((ms) => ({ pid: quien.pid, inicioMs: quien.inicioMs + ms }));
       for (const corrido of corridos) {
         assert.equal(suspenderProceso(script, corrido).estado, 'es otro');
