@@ -41,7 +41,7 @@ const vigilados = new Set();
 const estados = [];
 const identidades = new WeakSet();
 const jobs = new WeakMap(); // job -> identidad de su ayudante
-const hijos = new Set(); // cada ChildProcess que recibieron las ayudas
+const recibidos = new Set(); // cada ChildProcess que recibieron las ayudas
 
 export async function crearEstado() {
   const estado = await fsp.mkdtemp(path.join(os.tmpdir(), 'procesos-prueba-'));
@@ -100,7 +100,7 @@ function crearIdentidad(datos) {
 
 // El ChildProcess o la identidad de `quien`. Todo lo demas lanza.
 function comprobar(quien) {
-  if (quien instanceof ChildProcess) hijos.add(quien);
+  if (quien instanceof ChildProcess) recibidos.add(quien);
   if (quien instanceof ChildProcess || identidades.has(quien)) return quien;
   if (jobs.has(quien)) return jobs.get(quien);
   throw new TypeError('se espera un ChildProcess, una identidad de ayudas.mjs o un job de arrancarJob');
@@ -128,7 +128,7 @@ function sinTerminar(hijo) {
 // un ChildProcess sin terminar. Los demas no se tocan.
 function dePrueba(lista) {
   const propios = propiosDe(process.pid, lista);
-  for (const hijo of hijos) if (sinTerminar(hijo)) propios.delete(hijo.pid);
+  for (const hijo of recibidos) if (sinTerminar(hijo)) propios.delete(hijo.pid);
   const desdeMs = performance.timeOrigin - margenMs();
   return lista.filter((proceso) => !propios.has(proceso.pid) && proceso.inicioMs >= desdeMs);
 }
