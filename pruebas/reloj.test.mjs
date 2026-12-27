@@ -129,7 +129,12 @@ for (const [caso, argumentos] of [
     });
     const enlace = path.join(estado, 'limite');
     await fsp.symlink(CON_LIMITE, enlace);
-    corrida = spawn(process.execPath, [enlace, ...argumentos], { env: entorno(estado), stdio: 'ignore', detached: true });
+    // El limite es por si cortan la prueba: con `detached` no le llega el Ctrl+C.
+    corrida = spawn(process.execPath, [enlace, '--minutos', '2', ...argumentos], {
+      env: entorno(estado),
+      stdio: 'ignore',
+      detached: true,
+    });
     const cerrado = new Promise((resolver) => corrida.on('close', resolver));
     let registro = null;
     await esperar(async () => Boolean((registro = (await registrosDe(estado))[0]?.datos)), {
