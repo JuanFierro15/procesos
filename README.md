@@ -280,9 +280,14 @@ Mira el listado y cierra a mano los que reconozcas como tuyos.
   headless que perdió a su padre antes del salto parece abandonado, y `--cerrar` lo
   cierra aunque su corrida siga viva.
 
-  Lo mismo le pasa a toda la corrida si `ps` no muestra el `--` de `con-limite`, porque
-  algo le cambió el título al proceso (como la opción `--title` de Node) o porque hay
-  más de 128 KB antes del `--`: después de un salto parece muerto.
+- En Linux hay dos casos en que `ps` no muestra el `--` de un `con-limite` vivo. Sin un
+  salto del reloj no pasa nada, porque se reconoce por la hora. Si además el reloj salta
+  más de 2 s durante la corrida, parece muerto, y `--cerrar` cierra los procesos de esa
+  corrida y borra su registro:
+  - algo le cambió el título al proceso, como la opción `--title` de Node: `ps` muestra
+    el título en vez del comando;
+  - hay cerca de 128 KB o más antes del `--`, por ejemplo en `--etiqueta`: `ps` corta ahí
+    el comando.
 - En Linux, si un `con-limite` murió y su PID es ahora de otro proceso con `--` entre
   espacios en su comando, el registro queda y no se cierra nada de él hasta que ese
   proceso termine.
