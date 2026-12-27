@@ -14,16 +14,11 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  suite:
-    name: ${{ matrix.so }}
-    runs-on: ${{ matrix.so }}
+  linux:
+    name: ubuntu-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 20
-    strategy:
-      # Que falle uno no esconde el resultado del otro.
-      fail-fast: false
-      matrix:
-        so: [windows-latest, ubuntu-latest]
-    steps:
+    steps: &pasos
       # En Windows el runner trae core.autocrlf=true, que cambia los finales de línea.
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v7
@@ -32,5 +27,35 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
+      # Node reparte los archivos entre las partes: uno nuevo siempre cae en alguna.
+      # El total es el de trabajos de la matriz: solo vale si lleva `parte` y nada más, con
+      # números seguidos desde 1. Si no, quedarían archivos sin correr y todo en verde.
       - run: npm test
         shell: bash
+        env:
+          NODE_OPTIONS: ${{ matrix.parte && format('--test-shard={0}/{1}', matrix.parte, strategy.job-total) }}
+
+  # En Windows tarda el triple que en Linux: va en partes que corren a la vez.
+  windows:
+    name: windows ${{ matrix.parte }}/${{ strategy.job-total }}
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      # Que falle una no esconde el resultado de las otras.
+      fail-fast: false
+      matrix:
+        parte: [1, 2, 3]
+    steps: *pasos
+
+  # La protección de main pide un check con este nombre. Corre siempre, porque GitHub
+  # da por bueno uno que se salta.
+  windows-completo:
+    name: windows-latest
+    needs: windows
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: test "$RESULTADO" = success
+        env:
+          RESULTADO: ${{ needs.windows.result }}
