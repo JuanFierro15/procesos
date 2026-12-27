@@ -59,6 +59,7 @@ test(
       assert.deepEqual(await pidsRegistrados(estado), [MUERTOS[1]]);
 
       const segundo = await cerrar(estado);
+      assert.equal(segundo.codigo, 0);
       assert.equal(segundo.salida, 'cerrados: 1\n');
       assert.equal(segundo.errores, '');
       assert.equal(await estaVivo(vivo), false);
@@ -73,6 +74,7 @@ test('el registro queda aunque el vivo sea un antepasado de huerfanos, que no se
     const yo = (await procesos()).find((uno) => uno.pid === process.pid);
     await abandonado(estado, MUERTOS[0], [yo]);
     const resultado = await cerrar(estado);
+    assert.equal(resultado.codigo, 0);
     assert.equal(resultado.salida, 'cerrados: 0\n');
     assert.equal(resultado.errores, `siguen vivos y su registro queda: ${yo.pid} ${yo.nombre}\n`);
     assert.deepEqual(await pidsRegistrados(estado), [MUERTOS[0]]);
@@ -84,6 +86,7 @@ test('si el PID ya es de otro proceso, el registro se borra y al otro no se le t
     const ajeno = await durmienteVigilado();
     await abandonado(estado, MUERTOS[0], [{ ...ajeno, inicioMs: ajeno.inicioMs - 60000 }]);
     const resultado = await cerrar(estado);
+    assert.equal(resultado.codigo, 0);
     assert.equal(resultado.salida, 'cerrados: 0\n');
     assert.equal(resultado.errores, '');
     assert.equal(await estaVivo(ajeno), true);
