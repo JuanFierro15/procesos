@@ -30,6 +30,7 @@ function cerrar(estado, vivos, alListar) {
       encoding: 'utf8',
       env: entorno(estado, { SIMULADOS: JSON.stringify([OTRO, ...vivos]), AL_LISTAR: JSON.stringify(alListar ?? null) }),
       windowsHide: true,
+      timeout: 60000,
     },
   );
   assert.equal(status, 0, stderr);

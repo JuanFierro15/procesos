@@ -251,10 +251,9 @@ Mira el listado y cierra a mano los que reconozcas como tuyos.
   - el que nace mientras se está cerrando a su padre;
   - el que faltó en una lista, si después su padre ya no está.
 
-  Y si el comando ya terminó y uno de la corrida recibió su PID, `con-limite` no lo
-  cierra: avisa que sigue vivo y deja el registro para `huerfanos.mjs --cerrar`.
-
   En Windows con job no pasa: todo lo que nace dentro del job queda en el job.
+- Sin job, si el comando ya terminó y uno de la corrida recibió su PID, `con-limite` no
+  lo cierra: avisa que sigue vivo y deja el registro para `huerfanos.mjs --cerrar`.
 - En Windows sin job, si el reloj del sistema se cambia durante la corrida, la
   comparación de horas puede fallar: puede no reconocer a uno de la corrida o tomar
   por suyo a otro. Pasa lo mismo si la hora de Node se atrasa más de 20 ms respecto a
