@@ -184,9 +184,10 @@ node huerfanos.mjs --resumen  # una o dos líneas, para avisos
   terminan con 2.
 
 Un registro se considera abandonado cuando su `con-limite` (por PID y hora de
-inicio) ya no está en la lista de procesos. En Linux también cuenta como vivo si ese
-PID es de un `con-limite.mjs`, o corre el mismo comando, con otra hora: cuando salta el
-reloj del equipo, `ps` corre la de todos. De esos registros se listan solo los
+inicio) ya no está en la lista de procesos. En Linux también cuenta como vivo si el
+comando de ese PID lleva `--` entre espacios, como el de todo `con-limite`, aunque la
+hora sea otra: cuando salta el reloj del equipo, `ps` corre la de todos. De esos
+registros se listan solo los
 descendientes que siguen vivos con el mismo PID y la misma hora de inicio. Como
 el comando lanzado también queda en `descendientes`, si sigue vivo después de la
 muerte de su `con-limite` también se lista y `--cerrar` lo cierra.
@@ -279,8 +280,12 @@ Mira el listado y cierra a mano los que reconozcas como tuyos.
   headless que perdió a su padre antes del salto parece abandonado, y `--cerrar` lo
   cierra aunque su corrida siga viva.
 
-  Y si otro `con-limite` tiene ahora el PID del que murió, el registro queda hasta que
-  ese termine.
+  Lo mismo le pasa a toda la corrida si `ps` no muestra el `--` de `con-limite`, porque
+  algo le cambió el título al proceso (como la opción `--title` de Node) o porque hay
+  más de 128 KB antes del `--`: después de un salto parece muerto.
+- En Linux, si un `con-limite` murió y su PID es ahora de otro proceso con `--` entre
+  espacios en su comando, el registro queda y no se cierra nada de él hasta que ese
+  proceso termine.
 - En macOS, si la ruta de un navegador tiene espacios, su nombre no se reconoce
   como navegador headless.
 - `huerfanos.mjs --cerrar` cierra cada proceso registrado, no su subárbol.

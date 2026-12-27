@@ -9,11 +9,12 @@ const vivos = new Map(JSON.parse(process.env.SIMULADOS).map((proceso) => [proces
 export const listarProcesos = async () => [...vivos.values()];
 
 export const cerrarPorIdentidad = async (procesos) => {
-  for (const { pid } of procesos) {
+  const cerrados = procesos.filter((proceso) => real.mismaIdentidad(vivos.get(proceso.pid), proceso));
+  for (const { pid } of cerrados) {
     vivos.delete(pid);
     process.stdout.write(`se cierra ${pid}\n`);
   }
-  return procesos;
+  return cerrados;
 };
 
 export const esperarQueMueran = async (objetivos) => {
