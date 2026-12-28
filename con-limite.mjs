@@ -554,6 +554,7 @@ async function main() {
   } catch (error) {
     avisar(`no se pudo escribir el registro: ${error.message}`);
   }
+  if (fase !== 'corriendo') return promesaFinal;
   // Antes de lanzar: si este proceso muere, el siguiente sabe donde mirar.
   await turnos?.marcar(archivo);
   if (fase !== 'corriendo') return promesaFinal;

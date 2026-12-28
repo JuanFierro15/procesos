@@ -7,6 +7,7 @@ import { promises as fsp } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { esWindows } from '../lib/procesos.mjs';
+import { abrirTurnos, tomarTurnos } from '../lib/turnos.mjs';
 import {
   CON_LIMITE,
   HUERFANOS,
@@ -139,6 +140,24 @@ test('una senal en la fila sale con 130 y sin correr', TIEMPO, async () => {
     await yo.soltar('dueno');
     await dueno.fin(0);
     assert.deepEqual(await yo.bitacora(), ['entra dueno', 'sale dueno']);
+  });
+});
+
+test('soltar mientras se esta marcando no deja nada en la carpeta', TIEMPO, async () => {
+  await conCarpetas(async (yo) => {
+    await fsp.mkdir(yo.turnos, { recursive: true });
+    const tomado = await tomarTurnos(['gemini', 'suite'], {
+      esperaMs: 10000,
+      datos: {},
+      avisar: assert.fail,
+      turnos: abrirTurnos({ carpeta: yo.turnos }),
+    });
+    assert.equal((await yo.archivos()).length, 2);
+    // Una marca enorme tarda en escribirse: soltar llega siempre antes de que termine.
+    const marcando = tomado.marcar('x'.repeat(2 ** 25));
+    await tomado.soltar();
+    await marcando;
+    assert.deepEqual(await fsp.readdir(yo.turnos), []);
   });
 });
 

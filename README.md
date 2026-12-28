@@ -298,6 +298,11 @@ Mira el listado y cierra a mano los que reconozcas como tuyos.
 - Si a `con-limite` lo matan antes de que su registro nombre al comando y no hay job
   (en Linux y macOS siempre), ese comando sigue corriendo y el turno se suelta igual.
 - Si el reloj del equipo salta, el orden de la fila puede cambiar.
+- Si una corrida tiene dos turnos y lanza a la vez dos que los piden anidados y al revés
+  (una `navegador` y adentro `gemini`; la otra, lo contrario), esas dos se esperan hasta
+  que se cumple su `--espera`.
+- En macOS queda un archivo vacío en `~/.procesos-turnos-nombres` por cada corrida con
+  turno que lanza otras con ese mismo turno.
 - Si se cierra la sesión que lanzó una corrida que hace fila, la corrida sigue en ella y
   arranca cuando le toca.
 - Sin job (en Linux y macOS siempre) quedan vivos, sin que se pueda avisar cuáles
