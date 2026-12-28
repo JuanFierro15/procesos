@@ -532,7 +532,7 @@ async function corridaReal({ conJob }) {
     // Con ese registro, y como si con-limite hubiera muerto, huerfanos ve al nieto.
     const copia = await crearEstado();
     try {
-      await escribirRegistroFalso(copia, { ...datos, inicioMs: 1000 });
+      await escribirRegistroFalso(copia, { ...datos, pid: 2 ** 22 + 1, inicioMs: 1000 });
       const listado = await ejecutarArchivo(HUERFANOS, [], { env: entorno(copia) });
       assert.equal(listado.codigo, 0, listado.errores);
       assert.match(listado.salida, new RegExp(`^${pidNieto} `, 'm'));
