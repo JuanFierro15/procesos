@@ -114,7 +114,7 @@ public static class Guardian {
       // UNICODE_STRING: el largo en bytes y, alineado, el puntero al texto.
       int bytes = (ushort)Marshal.ReadInt16(buf);
       IntPtr texto = Marshal.ReadIntPtr(buf, IntPtr.Size);
-      if (bytes == 0 || texto == IntPtr.Zero) return "-";
+      if (bytes < 2 || texto == IntPtr.Zero) return "-";
       return Convert.ToBase64String(Encoding.UTF8.GetBytes(Marshal.PtrToStringUni(texto, bytes / 2)));
     } finally { Marshal.FreeHGlobal(buf); }
   }
