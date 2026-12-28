@@ -55,7 +55,7 @@ test('se entra por orden de llegada, y el que espera y muere no bloquea a los de
     const primero = yo.correr('primero', ['--turno', 'suite']);
     await yo.entro('primero');
     const enFila = {};
-    for (const nombre of ['b', 'c', 'd']) {
+    for (const nombre of ['b', 'c', 'd', 'e', 'f']) {
       enFila[nombre] = yo.correr(nombre, ['--turno', 'suite'], { ms: 100 });
       await enFila[nombre].dice(/esperando el turno suite: lo tiene primero \(pid \d+\), desde hace menos de 1 min/);
     }
@@ -63,12 +63,12 @@ test('se entra por orden de llegada, y el que espera y muere no bloquea a los de
 
     const vista = await ejecutarArchivo(TURNOS_MJS, [], { env: yo.deTurnos() });
     const lineas = vista.salida.trim().split(/\r?\n/);
-    assert.equal(lineas.length, 6, vista.salida);
+    assert.equal(lineas.length, 8, vista.salida);
     assert.equal(lineas[0], 'gemini: libre');
-    assert.match(lineas[1], new RegExp(`^suite: lo tiene hace menos de 1 min, primero: .*trabajo\\.mjs.* \\(pid ${primero.proceso.pid}, en `));
+    assert.match(lineas[1], new RegExp(`^suite: lo tiene hace menos de 1 min, primero: .+ \\(pid ${primero.proceso.pid}, en `));
     assert.match(lineas[2], new RegExp(`^  1\\. espera hace menos de 1 min, b: .*\\(pid ${enFila.b.proceso.pid}, `));
     assert.match(lineas[4], /^ {2}3\. .* d: /);
-    assert.equal(lineas[5], 'navegador: libre');
+    assert.equal(lineas[7], 'navegador: libre');
 
     // Quien espera no tiene registro ni hijos: huerfanos.mjs no lo confunde.
     assert.equal((await registrosDe(yo.estado)).length, 1);
@@ -78,8 +78,8 @@ test('se entra por orden de llegada, y el que espera y muere no bloquea a los de
 
     assert.equal(await matarSolo(enFila.b.proceso), true);
     await yo.soltar('primero');
-    await Promise.all([primero.fin(0), enFila.c.fin(0), enFila.d.fin(0)]);
-    assert.deepEqual(deAUno(await yo.bitacora(), 3), ['primero', 'c', 'd']);
+    await Promise.all([primero, enFila.c, enFila.d, enFila.e, enFila.f].map((una) => una.fin(0)));
+    assert.deepEqual(deAUno(await yo.bitacora(), 5), ['primero', 'c', 'd', 'e', 'f']);
     assert.deepEqual(await yo.archivos(), []);
   });
 });

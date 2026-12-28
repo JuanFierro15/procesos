@@ -85,6 +85,26 @@ test('mientras siga vivo lo que dejo el dueno muerto no se entra, y se dice que 
   });
 });
 
+test('si el cierre deja su registro porque no pudo comprobarlo, el siguiente lo comprueba', TIEMPO, async () => {
+  await conCarpetas(async (yo) => {
+    const resto = await durmienteVigilado();
+    const dudoso = yo.correr('dudoso', ['--turno', 'suite'], { ms: 10, extra: { PROCESOS_PRUEBA_FALLA_LISTA: '1' } });
+    await dudoso.fin(0);
+    assert.match(dudoso.errores, /el registro queda para huerfanos\.mjs/);
+    assert.equal((await yo.archivos()).length, 2);
+    // Como si ese registro nombrara a uno que no se dejo cerrar.
+    const [{ archivo, datos }] = await registrosDe(yo.estado);
+    await fsp.writeFile(archivo, JSON.stringify({ ...datos, descendientes: [resto] }));
+    const corto = yo.correr('corto', ['--turno', 'suite', '--espera', '0.03']);
+    await corto.fin(75);
+    assert.match(corto.errores, new RegExp(`dejo corriendo ${resto.pid} `));
+
+    await fsp.writeFile(archivo, JSON.stringify({ ...datos, descendientes: [] }));
+    await yo.correr('sigue', ['--turno', 'suite'], { ms: 10 }).fin(0);
+    assert.deepEqual(await yo.archivos(), []);
+  });
+});
+
 test('despues de reiniciar el PC, un registro viejo no estorba aunque otro tenga ese PID', TIEMPO, async () => {
   await conCarpetas(async (yo) => {
     const otro = await durmienteVigilado();
@@ -188,11 +208,11 @@ test('una variable que quedo de antes no deja entrar', TIEMPO, async () => {
     const archivo = path.join(yo.estado, 'variable.txt');
     await yo.correr('vieja', ['--turno', 'suite'], { comando: [process.execPath, copiar, archivo] }).fin(0);
     const vieja = await fsp.readFile(archivo, 'utf8');
-    assert.match(vieja, /^[0-9a-f]{16};suite=suite\.0\./);
+    assert.match(vieja, /^suite=suite\.0\./);
 
     const dueno = yo.correr('dueno', ['--turno', 'suite']);
     await yo.entro('dueno');
-    for (const valor of [vieja, vieja.replace(/^[0-9a-f]+/, 'f'.repeat(16)), 'basura']) {
+    for (const valor of [vieja, 'suite=../../otro', 'basura']) {
       const otra = yo.correr('otra', ['--turno', 'suite', '--espera', '0.01'], { extra: { PROCESOS_TURNOS_HEREDADOS: valor } });
       await otra.fin(75);
     }
