@@ -193,8 +193,8 @@ test('una corrida dentro de otra no se espera a si misma, y dos de adentro no va
       yo.correr(nombre, ['--turno', turno], { comando: [process.execPath, adentro, CON_LIMITE, path.join(yo.estado, 'trabajo.mjs'), yo.estado, pedido, ...nombres] });
     await afuera('afuera', 'suite', 'suite', 'h1', 'h2', 'h3').fin(0);
     deAUno(await yo.bitacora(), 3);
-    // Uno de adelante si se puede sumar desde adentro; uno de atras, no.
-    await afuera('suma', 'suite', 'navegador', 'n1').fin(0);
+    // Desde adentro se suma uno que va despues en el orden, y no uno de antes.
+    await afuera('suma', 'navegador', 'suite', 'n1').fin(0);
     const cruzada = afuera('cruzada', 'suite', 'gemini', 'g1');
     await cruzada.fin(75);
     assert.match(cruzada.errores, /el turno gemini se pide junto con suite, en la corrida de afuera/);

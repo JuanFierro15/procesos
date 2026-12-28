@@ -7,6 +7,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { esWindows } from '../lib/procesos.mjs';
 import {
+  CON_LIMITE,
   HUERFANOS,
   RAIZ,
   ejecutarArchivo,
@@ -65,10 +66,10 @@ test('se entra por orden de llegada, y el que espera y muere no bloquea a los de
     const lineas = vista.salida.trim().split(/\r?\n/);
     assert.equal(lineas.length, 8, vista.salida);
     assert.equal(lineas[0], 'gemini: libre');
-    assert.match(lineas[1], new RegExp(`^suite: lo tiene hace menos de 1 min, primero: .+ \\(pid ${primero.proceso.pid}, en `));
-    assert.match(lineas[2], new RegExp(`^  1\\. espera hace menos de 1 min, b: .*\\(pid ${enFila.b.proceso.pid}, `));
-    assert.match(lineas[4], /^ {2}3\. .* d: /);
-    assert.equal(lineas[7], 'navegador: libre');
+    assert.equal(lineas[1], 'navegador: libre');
+    assert.match(lineas[2], new RegExp(`^suite: lo tiene hace menos de 1 min, primero: .+ \\(pid ${primero.proceso.pid}, en `));
+    assert.match(lineas[3], new RegExp(`^  1\\. espera hace menos de 1 min, b: .*\\(pid ${enFila.b.proceso.pid}, `));
+    assert.match(lineas[5], /^ {2}3\. .* d: /);
 
     // Quien espera no tiene registro ni hijos: huerfanos.mjs no lo confunde.
     assert.equal((await registrosDe(yo.estado)).length, 1);
@@ -81,6 +82,42 @@ test('se entra por orden de llegada, y el que espera y muere no bloquea a los de
     await Promise.all([primero, enFila.c, enFila.d, enFila.e, enFila.f].map((una) => una.fin(0)));
     assert.deepEqual(deAUno(await yo.bitacora(), 5), ['primero', 'c', 'd', 'e', 'f']);
     assert.deepEqual(await yo.archivos(), []);
+  });
+});
+
+// Una sesion: pide la suite dos veces seguidas, cada una en su con-limite.
+const SESION = `
+import { spawnSync } from 'node:child_process';
+const [, , conLimite, trabajo, carpeta, nombre, cuandoMs] = process.argv;
+while (Date.now() < Number(cuandoMs));
+for (const vez of [1, 2]) {
+  const { status } = spawnSync(process.execPath, [conLimite, '--turno', 'suite', '--', process.execPath, trabajo, carpeta, nombre + vez, '300'], { stdio: 'inherit', windowsHide: true });
+  if (status !== 0) process.exit(status ?? 1);
+}
+`;
+
+test('dos sesiones piden la suite a la vez con ciclos ya corriendo: va de a una y los ciclos siguen', TIEMPO, async () => {
+  await conCarpetas(async (yo) => {
+    const ciclos = [yo.correr('ciclo1', ['--turno', 'navegador']), yo.correr('ciclo2', [])];
+    await Promise.all([yo.entro('ciclo1'), yo.entro('ciclo2')]);
+    const sesion = await escribirScript(yo.estado, 'sesion.mjs', SESION);
+    const cuando = String(Date.now() + 1000);
+    const sesiones = await Promise.all(
+      ['a', 'b'].map((nombre) => ejecutarArchivo(sesion, [CON_LIMITE, path.join(yo.estado, 'trabajo.mjs'), yo.estado, nombre, cuando], { env: yo.deTurnos() })),
+    );
+    for (const { codigo, errores } of sesiones) assert.equal(codigo, 0, errores);
+    assert.ok(sesiones.some(({ errores }) => /esperando el turno suite: lo tiene /.test(errores)), 'nadie espero');
+    const bitacora = await yo.bitacora();
+    const orden = deAUno(bitacora.filter((linea) => !/ciclo/.test(linea)), 4);
+    assert.deepEqual([...orden].sort(), ['a1', 'a2', 'b1', 'b2']);
+
+    // A los ciclos no los toco nadie: siguen vivos, con su registro y su turno.
+    for (const { proceso } of ciclos) assert.equal(await estaVivo(proceso), true);
+    assert.equal(bitacora.some((linea) => /sale ciclo/.test(linea)), false);
+    assert.equal((await registrosDe(yo.estado)).length, 2);
+    assert.deepEqual((await yo.archivos()).map((nombre) => nombre.split('.')[0]), ['navegador', 'navegador']);
+    await Promise.all([yo.soltar('ciclo1'), yo.soltar('ciclo2')]);
+    await Promise.all(ciclos.map((ciclo) => ciclo.fin(0)));
   });
 });
 
@@ -135,7 +172,7 @@ test('sin --turno no se toca la carpeta, y un pedido mal escrito no corre', TIEM
   await conCarpetas(async (yo) => {
     await yo.correr('normal', [], { ms: 10 }).fin(0);
     for (const [opciones, mensaje] of [
-      [['--turno', 'suit'], /^--turno debe ser uno o varios de estos, separados por comas: gemini, suite, navegador\n$/],
+      [['--turno', 'suit'], /^--turno debe ser uno o varios de estos, separados por comas: gemini, navegador, suite\n$/],
       [['--turno', 'suite,'], /^--turno debe ser/],
       [['--turno', 'suite', '--espera', '0'], /^--espera debe ser un numero mayor que 0\n$/],
       [['--espera', '5'], /^uso: node con-limite\.mjs /],

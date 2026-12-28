@@ -138,8 +138,8 @@ node con-limite.mjs --turno suite,navegador --espera 90 -- "npm run e2e"
 node turnos.mjs   # quién tiene cada turno, desde cuándo, qué corre y quién sigue
 ```
 
-Hay tres: `gemini` (revisiones con cuota compartida), `suite` (pruebas completas) y
-`navegador`. Otro nombre es un error, para que uno mal escrito no pase por un turno
+Hay tres: `gemini` (revisiones con cuota compartida), `navegador` y `suite` (pruebas
+completas). Otro nombre es un error, para que uno mal escrito no pase por un turno
 distinto.
 
 - Si el turno está ocupado, espera y arranca solo, por orden de llegada. Avisa por los
@@ -156,8 +156,8 @@ distinto.
   así dos corridas no se quedan esperando la una a la otra. Mientras espera el segundo ya
   tiene el primero.
 - Una corrida dentro de otra que ya tiene el turno no la espera; con otras de adentro sí
-  hace fila. Desde adentro no se puede sumar un turno anterior a los de afuera en el
-  orden de la lista (`gemini` con `suite` afuera): sale con 75 y pide que vayan juntos.
+  hace fila. Desde adentro se puede sumar uno que va después en la lista (`suite` con
+  `navegador` afuera), pero no uno anterior: sale con 75 y pide que vayan juntos.
 
 **Cómo se garantiza.** Un turno es de quien tiene tomado un nombre del sistema operativo,
 que se lo da a un solo proceso y lo suelta cuando ese proceso muere: un tubo con nombre
