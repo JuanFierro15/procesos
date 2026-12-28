@@ -47,6 +47,20 @@ jobs:
         parte: [1, 2, 3]
     steps: *pasos
 
+  # Los turnos se toman de otra forma en cada sistema. El resto no se prueba en macOS.
+  macos-turnos:
+    name: macos-latest (turnos)
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: node --test "pruebas/turnos*.test.mjs"
+
   # La protección de main pide un check con este nombre. Corre siempre, porque GitHub
   # da por bueno uno que se salta.
   windows-completo:

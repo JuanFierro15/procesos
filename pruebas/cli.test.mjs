@@ -13,7 +13,7 @@ import {
 } from './ayudas.mjs';
 
 const USO =
-  'uso: node con-limite.mjs [--minutos <n>] [--log <archivo>] [--etiqueta <texto>] -- <comando> [args...]';
+  'uso: node con-limite.mjs [--minutos <n>] [--log <archivo>] [--etiqueta <texto>] [--turno <turno>[,<turno>] [--espera <min>]] -- <comando> [args...]';
 
 let estado;
 
