@@ -148,7 +148,8 @@ test('sin poder usar la carpeta se avisa, y sigue sin haber dos a la vez', TIEMP
     const dueno = yo.correr('dueno', ['--turno', 'suite']);
     await yo.entro('dueno');
     assert.match(dueno.errores, /turnos: no se puede usar .*se respeta el turno, pero no el orden de llegada/);
-    const otra = yo.correr('otra', ['--turno', 'suite', '--espera', '0.03']);
+    const extra = esWindows() ? { PROCESOS_TURNOS: yo.turnos.toUpperCase() } : {};
+    const otra = yo.correr('otra', ['--turno', 'suite', '--espera', '0.03'], { extra });
     await otra.fin(75);
     assert.match(otra.errores, /lo tiene otra corrida/);
     await yo.soltar('dueno');
