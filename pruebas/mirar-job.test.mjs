@@ -41,6 +41,11 @@ if (papel === 'medio') {
   writeFileSync(carpeta + '/nieto.pid', nieto.pid + '\\n');
 } else {
   setInterval(() => { if (existsSync(carpeta + '/seguir')) process.exit(3); }, 50);
+  const hijo = setInterval(() => {
+    if (!existsSync(carpeta + '/hijo')) return;
+    clearInterval(hijo);
+    writeFileSync(carpeta + '/hijo.pid', spawn(process.execPath, [carpeta + '/duerme.mjs'], { stdio: 'ignore', windowsHide: true }).pid + '\\n');
+  }, 50);
   const lanzar = setInterval(() => {
     if (!existsSync(carpeta + '/lanzar')) return;
     clearInterval(lanzar);
@@ -87,16 +92,18 @@ async function arrancar(estado, cambio = null) {
   proceso.stderr.on('data', (trozo) => { errores += trozo; });
   const cerrado = new Promise((resolver) => proceso.on('close', resolver));
   const registro = async () => (await registrosDe(estado))[0]?.datos ?? null;
+  const pedir = async (orden, quien) => {
+    await fsp.writeFile(path.join(estado, orden), '');
+    const lanzado = await vigilarProceso(await leerPid(path.join(estado, `${quien}.pid`)));
+    assert.ok(lanzado, `${quien} no esta vivo`);
+    return lanzado;
+  };
   return {
     proceso,
     registro,
     avisos: () => errores.split(/\r?\n/).filter((linea) => /el job no dice/.test(linea)).length,
-    async lanzarNieto() {
-      await fsp.writeFile(path.join(estado, 'lanzar'), '');
-      const nieto = await vigilarProceso(await leerPid(path.join(estado, 'nieto.pid')));
-      assert.ok(nieto, 'el nieto no esta vivo');
-      return nieto;
-    },
+    lanzarNieto: () => pedir('lanzar', 'nieto'),
+    lanzarHijo: () => pedir('hijo', 'hijo'),
     esperarRegistro: (condicion, descripcion) =>
       esperar(async () => condicion((await registro())?.descendientes ?? []), { limiteMs: 60000, descripcion }),
     async terminar() {
@@ -134,16 +141,24 @@ test('con job se apaga el observador, y el registro nombra al que dejo un interm
 
 // Si el ayudante se cayera, Windows cerraria la corrida y no saldria 3.
 for (const [caso, cambio] of [
-  ['no contesta', ['linea == "mirar"', 'linea == "nunca"']],
-  ['falla', ['string ahora = Miembros(job);', 'string ahora = Miembros(IntPtr.Zero).Substring(9999);']],
+  ['deja de contestar', 'return;'],
+  ['empieza a fallar', 'throw new InvalidOperationException();'],
 ]) {
-  test(`si el job ${caso} cuando se le pregunta, la corrida sigue y vuelve el observador`, SOLO_WINDOWS, async () => {
+  test(`si el job ${caso} a mitad de la corrida, la corrida sigue y vuelve el observador`, SOLO_WINDOWS, async () => {
     await conEstado(async (estado) => {
-      const corrida = await arrancar(estado, cambio);
+      const fallar = path.join(estado, 'fallar');
+      const mirar = 'static void Mirar(IntPtr job) {';
+      const corrida = await arrancar(estado, [mirar, `${mirar} if (File.Exists(@"${fallar}")) ${cambio}`]);
+      await corrida.esperarRegistro((uno) => uno.length > 0, 'que el registro traiga al comando');
+      await esperar(async () => !(await observadorDe(corrida.proceso)), { limiteMs: 30000, descripcion: 'que se apague el observador' });
+      assert.equal(corrida.avisos(), 0);
+
+      await fsp.writeFile(fallar, '');
       await esperar(() => corrida.avisos() > 0, { limiteMs: 30000, descripcion: 'el aviso' });
-      assert.ok(await observadorDe(corrida.proceso), 'no hay observador');
-      const comando = await buscarEnArbol(corrida.proceso, (uno) => /comando\.mjs/.test(uno.comando) && !/lanzador|con-limite/.test(uno.comando));
-      await corrida.esperarRegistro((uno) => uno.some((otro) => mismaIdentidad(otro, comando)), 'que el registro traiga al comando');
+      assert.ok(await observadorDe(corrida.proceso), 'no volvio el observador');
+      // Uno nuevo, que el job ya no dijo: si esta en el registro, lo vio el observador.
+      const nuevo = await corrida.lanzarHijo();
+      await corrida.esperarRegistro((uno) => uno.some((otro) => mismaIdentidad(otro, nuevo)), 'que el registro traiga al nuevo');
       const nieto = await corrida.lanzarNieto();
       await corrida.terminar();
       assert.equal(corrida.avisos(), 1);
@@ -167,7 +182,9 @@ test('mirar da lo mismo que la lista de procesos', SOLO_WINDOWS, async () => {
     const vivos = await job.mirar();
     const lista = await procesos();
     for (const { pid } of hijos) {
-      assert.deepEqual(vivos.find((uno) => uno.pid === pid), lista.find((uno) => uno.pid === pid));
+      const enLista = lista.find((uno) => uno.pid === pid);
+      assert.ok(enLista, `${pid} no esta en la lista`);
+      assert.deepEqual(vivos.find((uno) => uno.pid === pid), enLista);
     }
     // El segundo pedido no arrastra al que ya murio.
     const cerrado = new Promise((resolver) => hijos[0].on('close', resolver));
