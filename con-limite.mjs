@@ -24,6 +24,7 @@ import {
   listarProcesos,
   mismaIdentidad,
   nombreRegistro,
+  pausaObservadorMs,
 } from './lib/procesos.mjs';
 
 const USO =
@@ -432,22 +433,54 @@ async function main() {
     });
   }
 
-  observador =
-    process.env.PROCESOS_PRUEBA_SIN_OBSERVADOR === '1'
-      ? { detener() {} }
-      : iniciarObservador({
-          intervaloMs: pollMs,
-          onLista(lista, pedidaMs) {
-            const visto = () => comando !== null && propios.propios.has(comando.pid);
-            const antes = visto();
-            propios.agregarLista(lista, comando, pedidaMs);
-            // Apenas se ve el comando, sin esperar al registro periodico.
-            if (!antes && visto()) encolarEscritura();
-          },
-          onAviso(error) {
-            avisar(`observador: ${error.message}`);
-          },
-        });
+  const sinObservador = process.env.PROCESOS_PRUEBA_SIN_OBSERVADOR === '1';
+
+  const actualizarPropios = (actualizar) => {
+    const visto = () => comando !== null && propios.propios.has(comando.pid);
+    const antes = visto();
+    actualizar();
+    // Apenas se ve el comando, sin esperar al registro periodico.
+    if (!antes && visto()) encolarEscritura();
+  };
+
+  const observar = () => {
+    if (sinObservador) return;
+    observador = iniciarObservador({
+      intervaloMs: pollMs,
+      onLista(lista, pedidaMs) {
+        actualizarPropios(() => propios.agregarLista(lista, comando, pedidaMs));
+      },
+      onAviso(error) {
+        avisar(`observador: ${error.message}`);
+      },
+    });
+  };
+
+  // Con job, el ayudante dice quienes estan adentro y el observador se apaga: listar
+  // el equipo entero cada 250 ms gasta un quinto de un nucleo por corrida.
+  const mirarJob = async () => {
+    const este = job;
+    while (fase === 'corriendo') {
+      const vivos = await este.mirar();
+      if (fase !== 'corriendo') return;
+      if (!vivos) {
+        // Si el ayudante murio, el comando murio con el.
+        if (!este.vivo) return;
+        avisar('el job no dice que procesos tiene: se sigue con el observador');
+        if (!observador) observar();
+        return;
+      }
+      if (observador) observador.detener();
+      observador = null;
+      actualizarPropios(() => propios.reemplazar(vivos));
+      await new Promise((resolver) => {
+        setTimeout(resolver, pausaObservadorMs(pollMs)).unref();
+      });
+    }
+  };
+
+  // Desde el arranque, porque todavia no se sabe si habra job.
+  observar();
 
   // Identidad propia (PID + hora de inicio) para el registro.
   try {
@@ -611,7 +644,10 @@ async function main() {
     if (fase === 'corriendo') {
       asignacion = (async () => {
         enJob = await job.asignar(hijo.pid);
-        if (enJob) return;
+        if (enJob) {
+          if (!sinObservador) mirarJob();
+          return;
+        }
         avisar(`no se pudo asignar el comando al job: ${job.respuestaAsignacion || 'sin respuesta'}`);
         // Si no respondio, el lanzador pudo quedar adentro y va a morir con el job.
         // Todavia no corrio nada: se lo descarta y se lanza el comando sin job.
