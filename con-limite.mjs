@@ -26,10 +26,12 @@ import {
   nombreRegistro,
   pausaObservadorMs,
 } from './lib/procesos.mjs';
+import { CODIGO_SIN_TURNO, ESPERA_MIN_DEFECTO, SinTurno, TURNOS, tomarTurnos } from './lib/turnos.mjs';
 
 const USO =
-  'uso: node con-limite.mjs [--minutos <n>] [--log <archivo>] [--etiqueta <texto>] -- <comando> [args...]';
+  'uso: node con-limite.mjs [--minutos <n>] [--log <archivo>] [--etiqueta <texto>] [--turno <turno>[,<turno>] [--espera <min>]] -- <comando> [args...]';
 
+const HUERFANOS = fileURLToPath(new URL('./huerfanos.mjs', import.meta.url));
 const LANZADOR = fileURLToPath(new URL('./lib/lanzador.mjs', import.meta.url));
 
 // Terminar tarda TOPE_MS como maximo. Listar, cerrar y esperar se reparten un
@@ -45,6 +47,8 @@ function leerArgumentos(argv) {
   let minutosTexto = null;
   let log = null;
   let etiqueta = '';
+  let turnos = [];
+  let espera = null;
   let separador = -1;
 
   for (let i = 0; i < argv.length; i++) {
@@ -71,26 +75,80 @@ function leerArgumentos(argv) {
       }
       continue;
     }
+    if (argumento === '--turno') {
+      turnos = (argv[++i] ?? '').split(',').map((turno) => turno.trim());
+      if (!turnos.every((turno) => TURNOS.includes(turno))) return { error: 'turno' };
+      continue;
+    }
+    if (argumento === '--espera') {
+      espera = Number(argv[++i]);
+      if (!Number.isFinite(espera) || espera <= 0) return { error: 'espera' };
+      continue;
+    }
     return { error: 'uso' };
   }
 
-  if (separador === -1) return { error: 'uso' };
+  if (separador === -1 || (espera !== null && turnos.length === 0)) return { error: 'uso' };
   const comandoArgs = argv.slice(separador + 1);
   if (comandoArgs.length === 0) return { error: 'uso' };
-  return { minutos, minutosTexto, log, etiqueta, comandoArgs };
+  return { minutos, minutosTexto, log, etiqueta, turnos, espera: espera ?? ESPERA_MIN_DEFECTO, comandoArgs };
+}
+
+const ERRORES = {
+  uso: USO,
+  minutos: '--minutos debe ser un numero mayor que 0',
+  espera: '--espera debe ser un numero mayor que 0',
+  turno: `--turno debe ser uno o varios de estos, separados por comas: ${TURNOS.join(', ')}`,
+};
+
+const SENALES = ['SIGINT', 'SIGTERM', 'SIGHUP'];
+if (process.platform === 'win32') SENALES.push('SIGBREAK');
+
+const avisar = (mensaje) => {
+  process.stderr.write(`[con-limite] ${mensaje}\n`);
+};
+
+// Hace la fila. Mientras espera no hay nada que vigilar: ni registro, ni job, ni lista
+// de procesos. Devuelve los turnos, o null si no se corre (con el codigo ya puesto).
+async function esperarTurnos(config) {
+  const corte = new AbortController();
+  const cortar = () => corte.abort();
+  for (const senal of SENALES) process.on(senal, cortar);
+  try {
+    const turnos = await tomarTurnos(config.turnos, {
+      esperaMs: config.espera * 60000,
+      datos: { comando: config.comandoArgs.join(' '), carpeta: process.cwd(), etiqueta: config.etiqueta },
+      avisar,
+      senal: corte.signal,
+      huerfanos: HUERFANOS,
+    });
+    if (!turnos) process.exitCode = 130;
+    return turnos;
+  } catch (error) {
+    if (!(error instanceof SinTurno)) throw error;
+    avisar(error.message);
+    process.exitCode = CODIGO_SIN_TURNO;
+    return null;
+  } finally {
+    for (const senal of SENALES) process.off(senal, cortar);
+  }
 }
 
 async function main() {
   const config = leerArgumentos(process.argv.slice(2));
   if (config.error) {
-    if (config.error === 'minutos') {
-      process.stderr.write('--minutos debe ser un numero mayor que 0\n');
-    } else {
-      process.stderr.write(`${USO}\n`);
-    }
+    process.stderr.write(`${ERRORES[config.error]}\n`);
     process.exitCode = 2;
     return;
   }
+  // Antes que el log, que se trunca al abrirlo y puede ser el de quien esta corriendo.
+  let turnos = null;
+  if (config.turnos.length > 0) {
+    turnos = await esperarTurnos(config);
+    if (!turnos) return;
+    Object.assign(process.env, turnos.entorno);
+  }
+
   const estado = carpetaEstado();
   const pollMs = intervaloPollMs();
   const inicio = Date.now();
@@ -103,10 +161,6 @@ async function main() {
       process.stderr.write(`no se pudo escribir el log: ${error.message}\n`);
     });
   }
-
-  const avisar = (mensaje) => {
-    process.stderr.write(`[con-limite] ${mensaje}\n`);
-  };
 
   const propios = crearPropios();
   let hijo = null;
@@ -412,10 +466,13 @@ async function main() {
           );
           await cerrarLog();
         }
+        // Si quedo algo vivo, el siguiente lo comprueba con el registro.
+        await turnos?.soltar({ conRestos: conservarRegistro });
         salir(codigo);
       } catch (error) {
         // No se sabe que quedo vivo: el registro no se borra.
         avisar(`error al terminar: ${error.message}`);
+        await turnos?.soltar({ conRestos: true });
         salir(codigoProbable);
       }
     })();
@@ -425,9 +482,7 @@ async function main() {
 
   // Las senales se registran antes de esperar al ayudante del job: ese arranque
   // puede tardar varios segundos y una senal en esa ventana debe cerrar todo.
-  const senales = ['SIGINT', 'SIGTERM', 'SIGHUP'];
-  if (process.platform === 'win32') senales.push('SIGBREAK');
-  for (const senal of senales) {
+  for (const senal of SENALES) {
     process.on(senal, () => {
       if (fase === 'corriendo') finalizar('senal');
     });
@@ -499,6 +554,9 @@ async function main() {
   } catch (error) {
     avisar(`no se pudo escribir el registro: ${error.message}`);
   }
+  if (fase !== 'corriendo') return promesaFinal;
+  // Antes de lanzar: si este proceso muere, el siguiente sabe donde mirar.
+  await turnos?.marcar(archivo);
   if (fase !== 'corriendo') return promesaFinal;
 
   // El ayudante sostiene el Job Object. Si no hay job se sigue como siempre,

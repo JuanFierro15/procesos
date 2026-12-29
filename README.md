@@ -38,7 +38,9 @@ Esta herramienta registra lo que lanza y cierra solo eso:
 - `huerfanos.mjs` encuentra lo que quedó vivo de corridas de `con-limite` que
   murieron de golpe, y los navegadores headless abandonados. Los lista o los
   cierra.
-- `lib/procesos.mjs` tiene la biblioteca compartida: lista procesos, los
+- Con `--turno`, `con-limite` espera a que ninguna otra corrida del equipo tenga ese
+  turno. `turnos.mjs` muestra quién tiene cada uno y quién sigue.
+- `lib/turnos.mjs` es la fila de los turnos, y `lib/procesos.mjs` tiene la biblioteca compartida: lista procesos, los
   observa, reconoce los de una corrida, elige huérfanos y cierra.
 
 Solo se cierra un proceso si se comprobó que es de la corrida. En la duda, se avisa
@@ -73,7 +75,7 @@ La usa la skill `ciclo-verificado` de
 ## `con-limite.mjs`
 
 ```
-node con-limite.mjs [--minutos <n>] [--log <archivo>] [--etiqueta <texto>] -- <comando> [args...]
+node con-limite.mjs [--minutos <n>] [--log <archivo>] [--etiqueta <texto>] [--turno <turno>[,<turno>] [--espera <min>]] -- <comando> [args...]
 ```
 
 - Con un solo argumento después de `--` corre el comando en la shell del sistema
@@ -124,6 +126,45 @@ node con-limite.mjs -- "npm test"
 node con-limite.mjs --minutos 20 --log salida.log --etiqueta pruebas -- node --test
 node con-limite.mjs -- node servidor.mjs --puerto 3000
 ```
+
+## Turnos
+
+Para lo que no puede correr dos veces a la vez en el mismo PC, aunque lo lancen sesiones
+distintas:
+
+```
+node con-limite.mjs --turno suite --minutos 20 -- "npm test"
+node con-limite.mjs --turno suite,navegador --espera 90 -- "npm run e2e"
+node turnos.mjs   # quién tiene cada turno, desde cuándo, qué corre y quién sigue
+```
+
+Hay tres: `gemini` (revisiones con cuota compartida), `navegador` y `suite` (pruebas
+completas). Otro nombre es un error, para que uno mal escrito no pase por un turno
+distinto.
+
+- Si el turno está ocupado, espera y arranca solo, por orden de llegada. Avisa por los
+  errores a quién espera.
+- `--espera <min>` es el tope de la fila: 60 si no se dice. Al cumplirse sale con **75**,
+  dice quién lo tenía y no corre nada. También sale con 75 si no pudo tomar el turno por
+  otra causa. Nunca corre sin turno.
+- `--minutos` cuenta desde que arranca el comando, no desde que hace fila. El log se abre
+  también en ese momento: mientras espera, y si se rinde, no lo toca.
+- El turno se suelta solo cuando la corrida termina, falla, la cierran de golpe o se
+  reinicia el PC. Si murió y dejó algo corriendo, el siguiente espera a que termine, dice
+  qué proceso es y cómo cerrarlo (`huerfanos.mjs --cerrar`).
+- Dos turnos se piden juntos, separados por comas, y se toman siempre en el mismo orden:
+  así dos corridas no se quedan esperando la una a la otra. Mientras espera el segundo ya
+  tiene el primero.
+- Una corrida dentro de otra que ya tiene el turno no la espera; con otras de adentro sí
+  hace fila. Desde adentro se puede sumar uno que va después en la lista (`suite` con
+  `navegador` afuera), pero no uno anterior: sale con 75 y pide que vayan juntos.
+
+**Cómo se garantiza.** Un turno es de quien tiene tomado un nombre del sistema operativo,
+que se lo da a un solo proceso y lo suelta cuando ese proceso muere: un tubo con nombre
+en Windows, un socket abstracto en Linux y un archivo bloqueado en macOS. No hay un
+archivo que diga quién lo tiene, así que no puede quedar tomado por un muerto. La
+carpeta de los turnos guarda solo el orden de llegada y lo que muestra `turnos.mjs`: si
+no se puede usar, se avisa y se pierde el orden, no el turno.
 
 ## Cómo se sabe de quién es un proceso
 
@@ -215,6 +256,11 @@ Mira el listado y cierra a mano los que reconozcas como tuyos.
 
 - `PROCESOS_ESTADO`: carpeta de los registros. Por defecto, `estado/` junto a la
   herramienta.
+- `PROCESOS_TURNOS`: carpeta de los turnos. Por defecto, `.procesos-turnos` en la
+  carpeta del usuario, la misma para todas las copias de la herramienta. Con otra
+  carpeta, los turnos son otros.
+- `PROCESOS_TURNOS_HEREDADOS`: la pone `con-limite` para las corridas que van dentro de
+  la suya. No se escribe a mano.
 - `PROCESOS_POLL_MS`: cada cuántos milisegundos se reescribe el registro. Por
   defecto 2000. Un valor no numérico, 0 o negativo usa 2000. No controla la
   observación de procesos: esa corre cada `min(PROCESOS_POLL_MS, 250)` ms, con
@@ -246,6 +292,19 @@ Mira el listado y cierra a mano los que reconozcas como tuyos.
 
 ## Límites conocidos
 
+- Los turnos valen para un PC y un usuario. No se comparten entre dos PC, ni con un
+  contenedor o WSL, y un turno no reserva cuota de ningún servicio.
+- Un turno solo ordena a quien lo pide: un comando lanzado sin `--turno` no espera.
+- Si a `con-limite` lo matan antes de que su registro nombre al comando y no hay job
+  (en Linux y macOS siempre), ese comando sigue corriendo y el turno se suelta igual.
+- Si el reloj del equipo salta, el orden de la fila puede cambiar.
+- Si una corrida tiene dos turnos y lanza a la vez dos que los piden anidados y al revés
+  (una `navegador` y adentro `gemini`; la otra, lo contrario), esas dos se esperan hasta
+  que se cumple su `--espera`.
+- En macOS queda un archivo vacío en `~/.procesos-turnos-nombres` por cada corrida con
+  turno que lanza otras con ese mismo turno.
+- Si se cierra la sesión que lanzó una corrida que hace fila, la corrida sigue en ella y
+  arranca cuando le toca.
 - Sin job (en Linux y macOS siempre) quedan vivos, sin que se pueda avisar cuáles
   son:
   - el proceso cuyo padre murió antes de que una lista los trajera vivos a los dos,
@@ -317,9 +376,10 @@ Mira el listado y cierra a mano los que reconozcas como tuyos.
 node --test "pruebas/**/*.test.mjs"
 ```
 
-En cada PR y en `main` las corre GitHub, en Windows y en Linux. En macOS no se prueba.
+En cada PR y en `main` las corre GitHub, en Windows y en Linux. En macOS, solo las de
+los turnos.
 
-Las pruebas usan una carpeta temporal en `PROCESOS_ESTADO` y
+Las pruebas usan carpetas temporales en `PROCESOS_ESTADO` y `PROCESOS_TURNOS`, y
 `PROCESOS_EDAD_NAVEGADOR_MIN=1000000`, para no tocar el estado real ni los
 navegadores reales del equipo.
 
