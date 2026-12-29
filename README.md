@@ -175,7 +175,8 @@ node huerfanos.mjs --resumen  # una o dos líneas, para avisos
   los borra.
   Si un proceso de un registro sigue vivo después de cerrar (no se dejó cerrar, o
   es un antepasado del propio `huerfanos.mjs`), ese registro queda y se avisa
-  cuál es por los errores.
+  cuál es por los errores. Pasa lo mismo con uno que se anotó mientras
+  `huerfanos.mjs` corría: lo cierra el siguiente `--cerrar`.
 - `--resumen` no imprime nada si no hay huérfanos. Si los hay, imprime una sola
   línea con el total, los nombres y el comando para cerrarlos. Si hay procesos de
   registros viejos, agrega otra línea con el comando para mirarlos.
@@ -251,6 +252,8 @@ Mira el listado y cierra a mano los que reconozcas como tuyos.
   - el que faltó en una lista, si después su padre ya no está.
 
   En Windows con job no pasa: todo lo que nace dentro del job queda en el job.
+- Sin job, si el comando ya terminó y uno de la corrida recibió su PID, `con-limite` no
+  lo cierra: avisa que sigue vivo y deja el registro para `huerfanos.mjs --cerrar`.
 - En Windows sin job, si el reloj del sistema se cambia durante la corrida, la
   comparación de horas puede fallar: puede no reconocer a uno de la corrida o tomar
   por suyo a otro. Pasa lo mismo si la hora de Node se atrasa más de 20 ms respecto a
@@ -295,6 +298,11 @@ Mira el listado y cierra a mano los que reconozcas como tuyos.
 - En macOS, si la ruta de un navegador tiene espacios, su nombre no se reconoce
   como navegador headless.
 - `huerfanos.mjs --cerrar` cierra cada proceso registrado, no su subárbol.
+- En Windows, `huerfanos.mjs` reconoce a sus antepasados por el PID del padre, sin
+  mirar la hora. Si uno de ellos ya murió y un huérfano recibió su PID, no lo lista ni
+  lo cierra. Si está en un registro, `--cerrar` avisa que sigue vivo y el registro
+  queda: se cierra al correrlo desde otra terminal. Es a propósito: mirar la hora
+  podría hacer que cerrara a un antepasado verdadero.
 - Las fallas de la lista de procesos se prueban de forma simulada, con
   `PROCESOS_PRUEBA_LISTADO` y `PROCESOS_PRUEBA_FALLA_LISTA`.
 
