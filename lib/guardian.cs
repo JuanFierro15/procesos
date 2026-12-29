@@ -7,6 +7,9 @@ using System.Text;
 // Sostiene un Job Object con KILL_ON_JOB_CLOSE. Protocolo por stdin/stdout:
 //   al arrancar:    "listo" | "error <win32>"
 //   "asignar <pid>" -> "ok" | "error <win32>"; 5 si no es hijo del mismo padre
+//   "mirar"         -> una linea "vivo <pid> <ppid> <inicioMs> <comando> <nombre>" por
+//                      miembro que pudo abrir (el comando, en base64 de UTF-8, o "-")
+//                      y "vistos <n>", o "error" si no se pudo: la corrida sigue
 //   "cerrar"        -> una linea "miembro <pid> <inicioMs> <nombre>" por miembro
 //                      (inicio 0 si no se pudo abrir), "cerrados <pid,pid,...>"
 //                      (termina el job) y sale
@@ -34,6 +37,7 @@ public static class Guardian {
     public IntPtr Salida, Peb, Afinidad, Prioridad, Pid, Padre; }
   [DllImport("ntdll.dll")] static extern int NtQueryInformationProcess(IntPtr p, int clase, ref Basica b, int largo, IntPtr ret);
   [DllImport("ntdll.dll")] static extern int NtQueryInformationProcess(IntPtr p, int clase, ref IntPtr valor, int largo, IntPtr ret);
+  [DllImport("ntdll.dll")] static extern int NtQueryInformationProcess(IntPtr p, int clase, IntPtr valor, int largo, out int ret);
 
   const uint CONSULTAR = 0x1000; // QUERY_LIMITED_INFORMATION
 
@@ -99,26 +103,47 @@ public static class Guardian {
     }
   }
 
-  static string Describir(IntPtr job, string pid) {
-    string desconocido = "miembro " + pid + " 0 ";
+  // Linea de comandos de un proceso abierto, en base64 de UTF-8, o "-".
+  static string Comando(IntPtr p) {
+    int largo;
+    NtQueryInformationProcess(p, 60, IntPtr.Zero, 0, out largo); // ProcessCommandLineInformation
+    if (largo <= 0) return "-";
+    IntPtr buf = Marshal.AllocHGlobal(largo);
+    try {
+      if (NtQueryInformationProcess(p, 60, buf, largo, out largo) != 0) return "-";
+      // UNICODE_STRING: el largo en bytes y, alineado, el puntero al texto.
+      int bytes = (ushort)Marshal.ReadInt16(buf);
+      IntPtr texto = Marshal.ReadIntPtr(buf, IntPtr.Size);
+      if (bytes < 2 || texto == IntPtr.Zero) return "-";
+      return Convert.ToBase64String(Encoding.UTF8.GetBytes(Marshal.PtrToStringUni(texto, bytes / 2)));
+    } finally { Marshal.FreeHGlobal(buf); }
+  }
+
+  // Un miembro del job, o null si no se pudo abrir. `completo`: tambien su padre y su
+  // comando.
+  static string Miembro(IntPtr job, string pid, bool completo) {
     IntPtr p = OpenProcess(CONSULTAR, false, int.Parse(pid));
-    if (p == IntPtr.Zero) return desconocido;
+    if (p == IntPtr.Zero) return null;
     try {
       // Pudo morir despues de la consulta y dejar su PID a otro.
       bool dentro;
-      if (!IsProcessInJob(p, job, out dentro) || !dentro) return desconocido;
+      if (!IsProcessInJob(p, job, out dentro) || !dentro) return null;
       long inicio = Inicio(p);
-      if (inicio == 0) return desconocido;
+      if (inicio == 0) return null;
       // De FILETIME a milisegundos desde 1970.
-      return "miembro " + pid + " " + (inicio - 116444736000000000L) / 10000 + " " + Nombre(p);
+      string hora = (inicio - 116444736000000000L) / 10000 + " ";
+      return completo
+        ? "vivo " + pid + " " + Padre(p) + " " + hora + Comando(p) + " " + Nombre(p)
+        : "miembro " + pid + " " + hora + Nombre(p);
     } finally { CloseHandle(p); }
   }
 
+  // Los PID del job separados por comas, o null si no se pudo consultar.
   static string Miembros(IntPtr job) {
     int len = 8 + IntPtr.Size * 4096;
     IntPtr buf = Marshal.AllocHGlobal(len);
     try {
-      if (!QueryInformationJobObject(job, 3, buf, len, IntPtr.Zero)) return "";
+      if (!QueryInformationJobObject(job, 3, buf, len, IntPtr.Zero)) return null;
       int n = Marshal.ReadInt32(buf, 4);
       var pids = new List<string>();
       for (int i = 0; i < n; i++) pids.Add(Marshal.ReadIntPtr(buf, 8 + i * IntPtr.Size).ToInt64().ToString());
@@ -133,6 +158,19 @@ public static class Guardian {
     byte[] b = new UTF8Encoding(false).GetBytes(s + "\n");
     salida.Write(b, 0, b.Length);
     salida.Flush();
+  }
+
+  static void Mirar(IntPtr job) {
+    string ahora = Miembros(job);
+    if (ahora == null) { Decir("error"); return; }
+    int vistos = 0;
+    if (ahora != "") foreach (string pid in ahora.Split(',')) {
+      string vivo = Miembro(job, pid, true);
+      if (vivo == null) continue;
+      Decir(vivo);
+      vistos++;
+    }
+    Decir("vistos " + vistos);
   }
 
   public static void Correr() {
@@ -152,9 +190,12 @@ public static class Guardian {
         }
         int error = Asignar(job, pid);
         Decir(error == 0 ? "ok" : "error " + error);
+      } else if (linea == "mirar") {
+        // Si el ayudante se cae, Windows cierra la corrida: aqui no sale ningun error.
+        try { Mirar(job); } catch (Exception) { Decir("error"); }
       } else if (linea == "cerrar") {
         string antes = Miembros(job);
-        if (antes != "") foreach (string pid in antes.Split(',')) Decir(Describir(job, pid));
+        if (!string.IsNullOrEmpty(antes)) foreach (string pid in antes.Split(',')) Decir(Miembro(job, pid, false) ?? "miembro " + pid + " 0 ");
         TerminateJobObject(job, 1);
         Decir("cerrados " + antes);
         return;

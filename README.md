@@ -84,8 +84,11 @@ node con-limite.mjs [--minutos <n>] [--log <archivo>] [--etiqueta <texto>] -- <c
   cierra. Un ayudante de PowerShell (`lib/guardian.ps1`) sostiene el job y
   `lib/lanzador.mjs` lanza el comando recién cuando ya está asignado; si
   `con-limite` muere de golpe, el ayudante cae con él y Windows cierra el job.
-  Al terminar, lo que se cierra lo decide solo el job. El observador y el registro
-  son el respaldo cuando no hay job (ver "Cómo se sabe de quién es un proceso").
+  Al terminar, lo que se cierra lo decide solo el job. Mientras corre, el registro se
+  arma con lo que el ayudante dice que hay en el job, cada 250 ms como máximo. Sin job,
+  lo arma un observador que lista todos los procesos del equipo (ver "Cómo se sabe de
+  quién es un proceso"): en Windows gasta alrededor de un quinto de un núcleo por
+  corrida, así que solo corre mientras no haya job o si el ayudante deja de contestar.
 - Sin shell, Windows no lanza un `.cmd` ni un `.bat`. Los comandos que instala
   npm (`codegraph`, `npx`, `npm`) son `.cmd`, y fallan con
   `spawn <nombre> ENOENT`. Para esos, pasar el comando entero como un solo
@@ -215,7 +218,8 @@ Mira el listado y cierra a mano los que reconozcas como tuyos.
 - `PROCESOS_POLL_MS`: cada cuántos milisegundos se reescribe el registro. Por
   defecto 2000. Un valor no numérico, 0 o negativo usa 2000. No controla la
   observación de procesos: esa corre cada `min(PROCESOS_POLL_MS, 250)` ms, con
-  un mínimo de 50 ms en Windows y de 100 ms en los demás sistemas.
+  un mínimo de 50 ms en Windows y de 100 ms en los demás sistemas. La consulta al job
+  usa ese mismo intervalo.
 - `PROCESOS_EDAD_NAVEGADOR_MIN`: edad mínima en minutos para considerar
   huérfano a un navegador headless. Por defecto 10.
 - `PROCESOS_SIN_JOB`: si vale `1`, no se usa el Job Object aunque sea Windows;
@@ -232,8 +236,8 @@ Mira el listado y cierra a mano los que reconozcas como tuyos.
   y hora de inicio no cierra ninguno, como si no se dejaran. No afecta al job ni al
   cierre del comando.
 - `PROCESOS_PRUEBA_SIN_OBSERVADOR`: solo para pruebas. Si vale `1`,
-  `con-limite` no arranca el observador, para que una prueba del job no pase
-  porque el observador alcanzó a ver al intermediario.
+  `con-limite` no arranca el observador ni le pregunta al job quiénes están adentro,
+  para que una prueba del cierre no pase porque alguno alcanzó a ver al intermediario.
 - `PROCESOS_PRUEBA_FALLA_JOB`: solo para pruebas. Si vale `1`, el ayudante del
   job se lanza con la ruta de un `.ps1` que no existe, para probar el camino de
   un ayudante que no arranca.
@@ -269,6 +273,7 @@ Mira el listado y cierra a mano los que reconozcas como tuyos.
   siempre.
 - Si el ayudante del job muere (antivirus, alguien lo mata), el comando muere
   con él y `con-limite` lo informa como fallo.
+- Con job, el registro no nombra al host de consola del comando si quedó fuera del job.
 - El job suma unos 80 MB de memoria y entre 0,4 y 1 s más por corrida en
   Windows.
 - En Windows, las señales llegan solo con Ctrl+C o al cerrarse la consola. Si a
